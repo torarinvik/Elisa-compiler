@@ -515,6 +515,13 @@ def main(argv):
             for problem in fork_problems:
                 print("  " + problem)
             return 1
+        from semantic_parallel_parts import main as audit_parts
+        part_problems = audit_parts(globals())
+        if part_problems:
+            print("semantic_parallel_gen: parts run ahead that may not match a serial run:")
+            for problem in part_problems:
+                print("  " + problem)
+            return 1
         from semantic_parallel_diagnostic_audit import main as audit_diagnostic_ownership
         try:
             audit_diagnostic_ownership()

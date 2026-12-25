@@ -257,6 +257,11 @@ def fork_problems(info, defs, source_lines, start, end, arms, runtime, defaults)
 
 def main(services):
     """Run the check against the compiler's own pipeline; return the problems found."""
+    return with_pipeline(services, fork_problems)
+
+
+def with_pipeline(services, problems_of):
+    """PROBLEMS_OF the compiler's own pipeline."""
     info = services["tree_analysis"]()
     defs = services["parse_functions"]()[0]
     source_lines, start, end, _params = services["pipeline_statements"]()
@@ -267,8 +272,8 @@ def main(services):
             if match:
                 arms[int(match.group(2))] = match.group(1)
     runtime = {name for name, bodies in defs.items()
-               if any(body.get("file", "").endswith("forked_passes.elisa") for body in bodies)} - {DROP}
-    return fork_problems(info, defs, source_lines, start, end, arms, runtime, table_defaults(services["ROOT"]))
+               if any(body.get("file", "").endswith(("forked_passes.elisa", "forked_parts.elisa")) for body in bodies)} - {DROP}
+    return problems_of(info, defs, source_lines, start, end, arms, runtime, table_defaults(services["ROOT"]))
 
 
 def table_defaults(root):

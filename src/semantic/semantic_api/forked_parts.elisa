@@ -1,0 +1,176 @@
+# Stage1 semantic layer — parts of the pipeline that forks run ahead of their place
+# (docs/compiler/parallel_diagnostic_ownership.md).
+#
+# Most stretches of the pipeline only add diagnostics and type rows. Such a part can run in a fork
+# while this process is still busy with the statements before it. When this process reaches the
+# part's place it takes over the type rows and the diagnostics that the fork added, exactly there: a
+# serial run adds them at that point too.
+#
+# The fork does not see what this process did since. Where that could change what the part reports,
+# the result is thrown away and the part runs in place, on the very table that a serial run has:
+#
+# - a diagnostic was reported before the part of a kind that the part looks at or changes
+#   (forked_part_heeds);
+# - the part asked whether a type row exists, found none, and there is one now
+#   (resolution/types/asked_types.elisa);
+# - the fork did not finish.
+#
+# scripts/semantic_parallel_audit/semantic_parallel_parts.py checks that forked_part_heeds names
+# every such kind, that a part asks for a row only where the question is noted, and that no part
+# writes another table field that a later statement reads.
+#
+# ELISA_SEMANTIC_SERIAL=1, a failed fork and hosts without fork run every part in place.
+#
+# Continues forked_passes.elisa.
+extend Semantic:
+    private:
+        # The parts that may run ahead, in the order of the pipeline.
+        const enum PipelinePart of u8:
+            # Everything else: this process runs it itself.
+            Front
+            # Which types the operands, elements and conditions have.
+            Values
+            # Who owns, borrows and shares a value.
+            Ownership
+            # What a call may raise, and the preconditions of recursive calls.
+            Errors
+            # Preconditions, refinements and the regions of parameters.
+            Contracts
+            # Which arguments and stores may alias.
+            Aliases
+            # What leaves its region.
+            RegionEscapes
+            # What a call or a view keeps of a region, and what remains to be checked after that.
+            RegionResults
+
+        # A part that a fork is running.
+        struct PartAhead:
+            part: PipelinePart
+            child: i32
+            # The pipe's read end.
+            reader: i32
+            rows_at_fork: usize
+
+        # The parts of one run of the pipeline. Every path must reach forked_parts_end.
+        linear struct ForkedParts:
+            # What this process runs: Front, or in a fork its part.
+            mine: mutable PipelinePart = PipelinePart.Front
+            ahead: mutable darray[PartAhead] = []
+            # In a fork: the pipe's write end, and the table's sizes at the fork.
+            writer: mutable i32 = -1
+            rows_at_fork: mutable usize = 0
+            diagnostics_at_fork: mutable usize = 0
+
+        # Instead of the TypeId of a row that a fork added: this process has no such row, or it belongs
+        # to a region and was not looked for.
+        const FORKED_ROW_ABSENT: u32 = 4294967295
+        const FORKED_ROW_UNSURE: u32 = 4294967294
+
+        # Whether PART looks at, or changes, earlier diagnostics of KIND.
+        def forked_part_heeds(part: PipelinePart, kind: DiagnosticKind) -> bool:
+            when part:
+                PipelinePart.Values -> kind in {DiagnosticKind.MatchArmsIncompatible, DiagnosticKind.TernaryBranchMismatch}
+                PipelinePart.Ownership -> kind in {DiagnosticKind.ConstructFieldTypeMismatch, DiagnosticKind.StoreRefToLocal}
+                PipelinePart.Contracts -> kind in {DiagnosticKind.StoreRefToLocal, DiagnosticKind.UnknownFieldAccess}
+                PipelinePart.Aliases -> kind in {DiagnosticKind.MutableAliasUngranted}
+                PipelinePart.RegionResults -> kind in {DiagnosticKind.AssignValueMismatch, DiagnosticKind.ConstructFieldTypeMismatch, DiagnosticKind.DArrayElementTypeMismatch, DiagnosticKind.DestinationTypeMismatch, DiagnosticKind.FirmArgTypeMismatch, DiagnosticKind.TernaryBranchMismatch, DiagnosticKind.TypeMismatch, DiagnosticKind.FieldAccessOnPrimitive, DiagnosticKind.GenericInterfaceBoundUnsatisfied, DiagnosticKind.UndefinedName, DiagnosticKind.UnknownFieldAccess, DiagnosticKind.UfcsAmbiguousCall, DiagnosticKind.ExpressionAnalysisDepthExceeded}
+                _ -> false
+
+        # Let a fork run PART from here on. It leaves the threads of POOL to this process.
+        def forked_part_ahead(parts: mutable ForkedParts&, part: PipelinePart, table: SymbolTable&, pool: mutable ThreadPool&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                return if parts.mine != PipelinePart.Front or par_pass_serial()
+                descriptors: mutable darray[i32] = [0, 0]
+                return if forked_pipe((&descriptors[0]).cast[void&]) != 0
+                child: i32 = forked_process()
+                if child == 0:
+                    _ = forked_close(descriptors[0])
+                    parts.mine <- part
+                    parts.ahead <- []
+                    parts.writer <- descriptors[1]
+                    parts.rows_at_fork <- table.type_row_kind.count
+                    parts.diagnostics_at_fork <- table.diagnostics.count
+                    pool.handle <- null
+                    missed_rows_note_from(table.type_row_kind.count) can Global.Write
+                    return
+                _ = forked_close(descriptors[1])
+                if child < 0:
+                    _ = forked_close(descriptors[0])
+                    return
+                parts.ahead.push(PartAhead{part: part, child: child, reader: descriptors[0], rows_at_fork: table.type_row_kind.count})
+
+        # True where this process runs the statements outside the parts.
+        def forked_parts_in_front(parts: ForkedParts&) -> bool:
+            parts.mine == PipelinePart.Front
+
+        # At the place of PART: true where this process has to run it now. Otherwise the table has what
+        # the fork added, or this process is the fork of another part.
+        def forked_part_is_due(parts: mutable ForkedParts&, part: PipelinePart, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                return parts.mine == part if parts.mine != PipelinePart.Front
+                for ahead in parts.ahead |table|:
+                    return not (forked_part_taken_over(ahead, table) can Global{Read,Write}) if ahead.part == part
+                true
+
+        # After PART: a fork sends what it added, and ends.
+        def forked_part_done(parts: ForkedParts&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}, Console.Write:
+                forked_results_send(parts.writer, (missed_row_foreword() can Global.Read), parts.rows_at_fork, parts.diagnostics_at_fork, table) if parts.mine != PipelinePart.Front
+
+        def forked_parts_end(parts: ForkedParts) -> void:
+            _ = move parts
+
+        # Wait for the fork AHEAD and add its type rows and diagnostics to TABLE, unless they may differ
+        # from those of a run in place.
+        def forked_part_taken_over(ahead: PartAhead, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                result: (received: darray[u8], finished: bool) = forked_result(ahead.child, ahead.reader)
+                usable: bool = result.finished and not forked_part_overtaken(ahead, result.received, table)
+                can Global{Read,Write}:
+                    PhaseTimer::counter("sem:part_run_again", ahead.part.u64()) if not usable
+                return false if not usable
+                diagnostics_offset: usize = forked_rows_replay(result.received, forked_foreword_end(result.received), ahead.rows_at_fork, table) can Global{Read,Write}
+                _ = forked_diagnostics_appended(result.received, diagnostics_offset, table)
+                true
+
+        # Whether something happened since the fork AHEAD, which sent RECEIVED, that its part would have
+        # seen.
+        def forked_part_overtaken(ahead: PartAhead, received: darray[u8]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if any reported in table.diagnostics where forked_part_heeds(ahead.part, reported.kind)
+                return false if table.type_row_kind.count == ahead.rows_at_fork
+                ifc_read_u32(received, 0) == 1 or forked_question_is_answered(received, ahead.rows_at_fork, table)
+
+        # Where the questions (resolution/types/asked_types.elisa) end that RECEIVED begins with.
+        def forked_foreword_end(received: darray[u8]&) -> usize:
+            can Abort.Panic:
+                8 + 4 * ifc_read_u32(received, 4).usize()
+
+        # Whether a type row that TABLE got since it had ROWS_AT_FORK answers one of the questions of
+        # RECEIVED.
+        def forked_question_is_answered(received: darray[u8]&, rows_at_fork: usize, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                ids: darray[u32] = forked_rows_here(received, rows_at_fork, table)
+                while at < forked_foreword_end(received) |at: usize = 8, answered: bool = false| -> answered:
+                    count: usize = ifc_read_u32(received, at + 8).usize()
+                    elements: darray[u32] = [forked_parent_type_id(ifc_read_u32(received, at + 12 + 4 * index), rows_at_fork, ids) for index in 0..<count]
+                    if not (any element in elements where element == FORKED_ROW_ABSENT):
+                        name: u64 = ifc_read_u32(received, at).u64() | ifc_read_u32(received, at + 4).u64() << 32
+                        # The newest row of a chain comes first.
+                        newest: u32 = type_row_chain_head(table, type_row_hash_of(name, elements))
+                        answered <- true if (any element in elements where element == FORKED_ROW_UNSURE) or (newest != SYMBOL_INDEX_ROW_NONE and newest.usize() >= rows_at_fork)
+                    at <- at + 12 + 4 * count
+
+        # The TypeId here of each type row that the fork added: FORKED_ROW_ABSENT where there is none.
+        def forked_rows_here(received: darray[u8]&, rows_at_fork: usize, table: SymbolTable&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                first: usize = forked_foreword_end(received)
+                for _ in 0..<ifc_read_u32(received, first).usize() |here: darray[u32] = [], at: usize = first + 4| -> here:
+                    here <-
+                        elements: darray[u32] = forked_row_elements(received, at, rows_at_fork, here)
+                        kind: SemTypeKind = ifc_read_u32(received, at).u8().SemTypeKind()
+                        spelling: darray[u8] = forked_row_name(received, at)
+                        known: u32 = interned_type_id(kind, spelling.as_sview(), elements, table)
+                        unsure: bool = ifc_read_u32(received, at + 4) != 0 or (any element in elements where element == FORKED_ROW_UNSURE)
+                        here.push(FORKED_ROW_UNSURE if unsure else (known if known != 0 else FORKED_ROW_ABSENT))
+                    at <- forked_row_end(received, at)

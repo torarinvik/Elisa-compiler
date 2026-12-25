@@ -79,6 +79,37 @@ that exits abnormally makes the parent panic.
 The diagnostic audit above also checks the fork's encoding: every field is sent once
 and read back from the place it was written to.
 
+## Parts that run ahead
+
+Most of the pipeline after name resolution is cut into parts
+(`src/semantic/semantic_api/forked_parts.elisa`). A part is a stretch of statements that a fork runs
+while the parent is still busy with the statements before it. `forked_part_ahead` begins the fork,
+`forked_part_is_due` stands at the part's place in the pipeline, and `forked_part_done` ends the part:
+
+- in the fork, only its own part is due; after it the fork sends its type rows and diagnostics and
+  exits;
+- in the parent, the part's place waits for the fork, interns the type rows and appends the
+  diagnostics. A serial run adds both at that point too, so the parent never waits before it has done
+  its own work.
+
+What stands between the parts runs in the parent, mostly because it reads the effect rows that the
+check of global authority publishes there. `note_shared_facts` works out before the first fork what
+several parts ask for.
+
+A part does not see what happened after its fork. Where that could matter the parent throws the
+result away and runs the part in place, on the table that a serial run has:
+
+- a diagnostic was reported of a kind that the part reads or changes (`forked_part_heeds`), which
+  happens only in programs with errors;
+- the part asked whether a type row exists and found none, and there is one now; the fork sends
+  these questions along (`src/semantic/resolution/types/asked_types.elisa`);
+- the fork failed.
+
+`ELISA_STAGE1_TIMINGS=1` prints `sem:part_run_again` with the number of such a part.
+`scripts/semantic_parallel_audit/semantic_parallel_parts.py`, also part of `semantic_parallel_gen.py
+--check`, refuses a part unless `forked_part_heeds` names every kind it reads, it asks for rows only where
+a miss is noted, and no table field but working space passes between a part and the statements beside it.
+
 ## Evidence and remaining qualification
 
 Checkpoint 4212814 built but crashed at the diagnostic export boundary. Updated
