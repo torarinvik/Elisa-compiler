@@ -1,0 +1,150 @@
+# Stage1 backend — which comprehensions may be made at the end of the darray that takes them, as in
+# `known.extend([value * 2 for value in values])`. What is made there may read the darray, which stays
+# as it was until all of it is complete, but nothing that runs meanwhile may change the darray.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # How many types within one another are looked into for a reference to the darray.
+        const LEADS_TO_LIST_DEPTH: u32 = 8
+
+        # The darray that takes the elements: the name ROOT that its place starts from, its type, and
+        # whether it is a local itself, which nothing but a reference to it leads to.
+        struct FilledList:
+            root: sview
+            array_type: ValueType
+            is_local: bool
+
+        def filled_list(target: Expr, array_type: ValueType, local_scope: mutable Scope&) -> FilledList can[Abort.Panic]:
+            root: sview = growth_root_name(target)
+            FilledList{root: root, array_type: array_type, is_local: target is Expr.Ident(_, _) and lookup_type(local_scope, root).kind == TypeKind.DArray}
+
+        # Whether SOURCE is a comprehension that may be made at the end of LIST. One whose elements are
+        # destroyed with their list needs a list of its own: an error destroys what was made.
+        def is_made_in_place(source: Expr, list: FilledList&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match source:
+                Expr.Comprehension(variable, iterable, condition, body, _, scope_id):
+                    return false if:
+                        body is Expr.Absent or scope_id == 0 or condition is Expr.BoolLit(_, _)
+                        parallel_comprehension_at(scope_id, structs) or brace_comprehension_at(scope_id, structs) or query_has_guard_at(scope_id, structs) or query_guard_dropped_at(scope_id, structs)
+                        dies_with_its_scope(darray_element_of(list.array_type, structs), structs)
+                        value_may_change(iterable, list.root, local_scope, fns, structs, generics)
+                    leaves_list_alone_for_each(source, list, local_scope, fns, structs, generics)
+                _:
+                    false
+
+        # Whether the element and the condition of the comprehension SOURCE leave LIST alone, with the
+        # names of its clause in scope.
+        def leaves_list_alone_for_each(source: Expr, list: FilledList&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match source:
+                Expr.Comprehension(variable, iterable, condition, body, _, scope_id):
+                    binders: darray[sview @source] = clause_binders(variable, scope_id, structs)
+                    binder_types: darray[ValueType] = bound_types(binders, iterable, local_scope, fns, structs, generics)
+                    return false if binder_types.count != binders.count or (any binder_type in binder_types where binder_type.kind == TypeKind.Unmodeled)
+                    return false if any binder in binders where binder == list.root
+                    mark: usize = scope_mark(local_scope)
+                    declare_for_a_question(binders, binder_types, local_scope)
+                    only_reads: bool = leaves_list_alone(condition, list, local_scope, fns, structs, generics) and leaves_list_alone(body, list, local_scope, fns, structs, generics)
+                    scope_restore(local_scope, mark)
+                    only_reads
+                _:
+                    false
+
+        # Whether evaluating EXPRESSION cannot change LIST. An operator of a user's type is a call that
+        # nothing here looks into.
+        def leaves_list_alone(expression: Expr, list: FilledList&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.StringLit(_, _):
+                    true
+                Expr.Ident(_, _) | Expr.Scope(_, _, _) | Expr.ShorthandMember(_, _):
+                    true
+                Expr.Paren(inner, _) | Expr.Field(inner, _, _):
+                    leaves_list_alone(inner, list, local_scope, fns, structs, generics)
+                Expr.Index(object, index, _):
+                    has_plain_elements(object, local_scope, fns, structs, generics) and leaves_list_alone(object, list, local_scope, fns, structs, generics) and leaves_list_alone(index, list, local_scope, fns, structs, generics)
+                Expr.Slice(object, low, high, _):
+                    has_plain_elements(object, local_scope, fns, structs, generics) and (all part in [object, low, high] where leaves_list_alone(part, list, local_scope, fns, structs, generics))
+                Expr.Unary(TokenKind.Ellipsis, spread, _):
+                    leaves_list_alone(spread, list, local_scope, fns, structs, generics)
+                Expr.Unary(operator, operand, _):
+                    is_plain: bool = operator == TokenKind.Minus or operator == TokenKind.Not or operator == TokenKind.Tilde
+                    is_plain and is_plain_number(operand, local_scope, fns, structs, generics) and leaves_list_alone(operand, list, local_scope, fns, structs, generics)
+                Expr.Binary(left, _, right, _):
+                    are_plain: bool = is_plain_number(left, local_scope, fns, structs, generics) and is_plain_number(right, local_scope, fns, structs, generics)
+                    are_plain and leaves_list_alone(left, list, local_scope, fns, structs, generics) and leaves_list_alone(right, list, local_scope, fns, structs, generics)
+                Expr.If(condition, first, second, _):
+                    all part in [condition, first, second] where leaves_list_alone(part, list, local_scope, fns, structs, generics)
+                Expr.Tuple(parts, _) | Expr.Array(parts, _):
+                    all part in parts where leaves_list_alone(part, list, local_scope, fns, structs, generics)
+                Expr.Construct(_, fields, _):
+                    all field in fields where leaves_list_alone(field.value, list, local_scope, fns, structs, generics)
+                Expr.Call(callee, arguments, _, _):
+                    call_leaves_list_alone(callee, arguments, list, local_scope, fns, structs, generics)
+                Expr.Comprehension(_, inner, _, _, _, _):
+                    leaves_list_alone(inner, list, local_scope, fns, structs, generics) and leaves_list_alone_for_each(expression, list, local_scope, fns, structs, generics)
+                Expr.Absent:
+                    true
+                _:
+                    false
+
+        # A call reaches a local only through what it is given, and a global by itself. A function in a
+        # local or in a field may have the list within its reach.
+        def call_leaves_list_alone(callee: Expr, arguments: darray[Expr]&, list: FilledList&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match callee:
+                Expr.Field(receiver, method, _) if arguments.count == 0 and prereserve_builtin_integer_conversion(receiver, method, local_scope, fns, structs, generics):
+                    return leaves_list_alone(receiver, list, local_scope, fns, structs, generics)
+                _:
+                    pass
+            is_known: bool = match callee:
+                Expr.Field(receiver, _, _): argument_leaves_list_alone(receiver, list, local_scope, fns, structs, generics)
+                Expr.Ident(name, _) | Expr.Index(Expr.Ident(name, _), _, _) | Expr.IndexN(Expr.Ident(name, _), _, _): lookup_index(local_scope, name) < 0
+                Expr.Scope(_, _, _): true
+                _: false
+            is_known and lookup_index(local_scope, list.root) >= 0 and (all argument in arguments where argument_leaves_list_alone(argument, list, local_scope, fns, structs, generics))
+
+        # Whether a function that is given ARGUMENT cannot change LIST through it.
+        def argument_leaves_list_alone(argument: Expr, list: FilledList&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            given: Expr = match argument:
+                Expr.Unary(TokenKind.Ampersand, place, _): place
+                _: argument
+            return false if not leaves_list_alone(given, list, local_scope, fns, structs, generics)
+            return true if is_plain_number(given, local_scope, fns, structs, generics) or given is Expr.ShorthandMember(_, _) or given is Expr.StringLit(_, _)
+            not is_named_in(list.root, given) and not leads_to_list(expression_type(given, local_scope, fns, structs, generics), list, false, structs)
+
+        # Whether a value of VALUE_TYPE may lead to LIST. IS_BEHIND tells that it is storage which others
+        # may share, behind a reference or among the elements of a container.
+        def leads_to_list(value_type: ValueType, list: FilledList&, is_behind: bool, structs: mutable StructTable&, depth: u32 = 0) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if value_type_is_region_free(value_type, structs)
+            return true if depth >= LEADS_TO_LIST_DEPTH
+            match value_type.kind:
+                TypeKind.SView | TypeKind.CStr | TypeKind.PackedEnum:
+                    false
+                TypeKind.Ref:
+                    target: ValueType = ref_target_of(value_type, structs)
+                    value_type_identity_equal(target, list.array_type) or leads_to_list(target, list, true, structs, depth + 1)
+                TypeKind.DArray:
+                    is_the_list: bool = is_behind and not list.is_local and value_type_identity_equal(value_type, list.array_type)
+                    is_the_list or leads_to_list(darray_element_of(value_type, structs), list, true, structs, depth + 1)
+                TypeKind.View:
+                    leads_to_list(view_element_of(value_type, structs), list, true, structs, depth + 1)
+                TypeKind.Array:
+                    leads_to_list(array_element_of(value_type, structs), list, is_behind, structs, depth + 1)
+                TypeKind.Optional:
+                    leads_to_list(optional_payload_of(value_type, structs), list, is_behind, structs, depth + 1)
+                TypeKind.Struct if value_type.bits.usize() < structs.records.names.count:
+                    first: usize = structs.records.field_start[value_type.bits.usize()]
+                    for field in first..<first + structs.records.field_count[value_type.bits.usize()] |structs, leads: bool = false| -> leads:
+                        leads <- leads or leads_to_list(copied_type(structs.records.field_types[field]), list, is_behind, structs, depth + 1)
+                _:
+                    true
+
+        # Whether the elements of OBJECT are read without a function of the user's.
+        def has_plain_elements(object: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            given: ValueType = expression_type(object, local_scope, fns, structs, generics)
+            read: ValueType = ref_target_of(given, structs) if given.kind == TypeKind.Ref else given
+            read.kind in {TypeKind.DArray, TypeKind.View, TypeKind.Array, TypeKind.SView}
+
+        # A number written out has no type of its own.
+        def is_plain_number(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            is_written: bool = untyped_value_is_integer_literal_tree(expression) or untyped_value_is_float_literal_tree(expression)
+            is_written or loop_scratch_scalar_type(expression_type(expression, local_scope, fns, structs, generics))

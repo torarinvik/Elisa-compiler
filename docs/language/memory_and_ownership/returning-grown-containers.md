@@ -96,9 +96,14 @@ The elements of a written list are evaluated from left to right before `known` c
 all of them is checked, and made, once; then they are stored behind the last element. No list of
 their own is made, so this is cheaper than a `push` for each.
 
-A comprehension that leaves nothing out, and whose element only reads (names, fields, indices,
-arithmetic on numbers and conversions between integers), is stored in place in the same way. Any
-other is made as a list first and then copied.
+The elements of a comprehension are made at the end of `known` too, without a list of their own. Where
+it goes over a range or a list and leaves nothing out, room for all of them is made once. With a
+condition, or over anything else, `known` grows as it does for a `push`. Either way it costs no more
+than the loop of pushes.
+
+A comprehension is made as a list first and then copied where something in it might change `known`: a
+call that is given `known`, a function held in a local or a field, or a value that a reference to a
+list of the same type may be within. So are elements that end with their list, such as handles.
 
 In both forms an element that reads `known` sees it as it was before, also when it has to grow. If
 an element raises an error, `known` keeps the elements that it had.
