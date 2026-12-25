@@ -85,6 +85,7 @@ cat > "$RICH/project.json" <<'JSON'
       "run-emit": "run",
       "opt": "O2",
       "target-triple": "arm64-apple-macosx14.0.0",
+      "target-cpu": " apple-m1 ",
       "dependencies": ["util"],
       "include-dirs": ["src/extra"],
       "link-flags": ["-lz"],
@@ -94,6 +95,7 @@ cat > "$RICH/project.json" <<'JSON'
     "app": {
       "entry": "src/main.elisa",
       "output": "build/app.ll",
+      "target-cpu": "Host",
       "warnings": {"perf": true, "concurrency": true},
       "inherit-project-native": false
     }
