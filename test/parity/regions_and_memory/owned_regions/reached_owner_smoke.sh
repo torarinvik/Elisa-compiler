@@ -383,4 +383,65 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     0 if kept_row(made_row(100)) != 0 else 1
 PROGRAM
 
+# A generic function that shares its name with plain ones. `Rows::settled` and the function of the
+# top level leave what they are given at an address, which says nothing of a call of the generic one.
+with_owner_outside > "$work/shared_name" <<'PROGRAM'
+def settled(row: Row) -> uintptr can[Abort.Panic, Unsafe.PointerCast]:
+    address: uintptr = calloc(1, size_of(Row))
+    row_at(address)[0] <- row
+    address
+
+module Rows:
+    public:
+        def settled(row: Row) -> uintptr can[Abort.Panic, Unsafe.PointerCast]:
+            address: uintptr = calloc(1, size_of(Row))
+            row_at(address)[0] <- row
+            address
+
+module Holders:
+    public:
+        def copied(row: Row) -> Holder can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            Holder{memory: move memory, numbers: [], row: Row{items: row.items.clone()}, rows: [], table: {}}
+
+module Handles:
+    public:
+        def settled[T](value: T) -> uintptr can[Abort.Panic, Unsafe.PointerCast]:
+            address: uintptr = calloc(1, size_of(T))
+            place: mutable T& = address.cast[mutable T&]
+            place[0] <- move value
+            address
+
+        def by_bare_name(count: i64) -> uintptr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            settled[Holder](Holders::copied(made_row(count)))
+
+        def by_bare_name_alone(count: i64) -> uintptr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            settled(Holders::copied(made_row(count)))
+
+PROGRAM
+with_shared_name() { cat "$work/shared_name" -; }
+
+with_shared_name <<'PROGRAM' | runs generic_beside_plain
+def by_module(count: i64) -> uintptr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    Handles::settled[Holder](Holders::copied(made_row(count)))
+
+def by_module_alone(count: i64) -> uintptr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    Handles::settled(Holders::copied(made_row(count)))
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    addresses: uintptr[4] = [by_module(100), by_module_alone(100), Handles::by_bare_name(100), Handles::by_bare_name_alone(100)]
+    return 1 if not scribble()
+    0 if (all address in addresses where good(&holder_at(address).row.items)) else 2
+PROGRAM
+
+with_shared_name <<'PROGRAM' | refused plain_beside_generic 'is stored where only a call leads'
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    0 if Rows::settled(made_row(100)) != 0 else 1
+PROGRAM
+
+with_shared_name <<'PROGRAM' | refused top_level_beside_generic 'is stored where only a call leads'
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    0 if settled(made_row(100)) != 0 else 1
+PROGRAM
+
 echo "$SMOKE OK"
