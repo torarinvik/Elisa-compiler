@@ -78,6 +78,25 @@ def size_or_one(held: i64&?) -> i64:
     size + held + double(held)   # `double` takes an i64
 ```
 
+`get held else other` gives what `held` holds, or else `other`. Where `other` may be null as well,
+the whole is an optional again, and so it is with `try call() else other` and
+`get values[at] else other`:
+
+```elisa
+def number_of(name: sview) -> i64?: ...
+
+def first_known(name: sview, other: sview) -> i64?:
+    get number_of(name) else number_of(other)          # an i64?
+
+def known_or_zero(name: sview, other: sview) -> i64:
+    get number_of(name) else get number_of(other) else 0
+```
+
+Where the value itself is wanted, as for `-> i64`, the first of the two is refused, and the message
+names the alternative: `get fallback expects i64, got i64?: number_of(...) may be null itself`. An
+alternative that a test has shown to hold a value counts as that value. The bootstrap compiler
+refuses every other alternative that may be null, also where an optional is wanted.
+
 An optional value (`i64?`, `Fault?`) is compared with `null` alone before a test, since it may hold
 nothing: `fault() == Fault.Plain` is refused, and so is a comparison of two of them. Write
 `if fault() is found:` and compare `found`. Two optional borrows may be compared; they are equal where
