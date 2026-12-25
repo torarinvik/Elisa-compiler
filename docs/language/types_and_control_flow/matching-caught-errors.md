@@ -85,7 +85,7 @@ for the errors of the function that the call is given. The errors to handle are 
 `match f(x):` and `f(x) is Variant` have no place for an error, so both are refused where `f` may raise.
 Write `match try f(x):`, `catch f(x):`, or give the value a name with `try` first.
 
-Where the compiler cannot tell which function a `catch` calls, it asks for an arm `error reason:` and
+Where the compiler cannot tell which errors a `catch` has to handle, it asks for an arm `error reason:` and
 says that the gap is its own.
 
 `test/parity/error_handling/catch_arms/match_error_families_smoke.sh` runs such matches as a statement
