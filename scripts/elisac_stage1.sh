@@ -310,8 +310,19 @@ if (( ! stage1_fresh_known )); then
   bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN" >&2
 fi
 
+# A request to stop this script is one to stop the compiler too, which would go on alone: it runs
+# in the background, where the shell has it ignore an interrupt from the keyboard.
+stop_with_driver() {
+  trap '' HUP INT TERM
+  [[ -z "${driver_pid:-}" ]] || terminate_guarded_pid "$driver_pid"
+  exit "$((128 + $1))"
+}
+
 run_stage1_driver_guarded() {
-  local driver_pid watcher_pid driver_rc=0 watcher_rc=0
+  local driver_pid="" watcher_pid driver_rc=0 watcher_rc=0
+  trap 'stop_with_driver 1' HUP
+  trap 'stop_with_driver 2' INT
+  trap 'stop_with_driver 15' TERM
   local driver_max_rss_kb="${ELISA_STAGE1_MAX_RSS_KB:-$PROCESS_STAGE1_MAX_RSS_KB}"
   local driver_rss_poll_seconds="${ELISA_STAGE1_RSS_POLL_SECONDS:-0.05}"
   # Ordinary CLI requests never consume stdin. Persistent session subcommands own line
