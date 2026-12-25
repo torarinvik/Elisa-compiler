@@ -15,7 +15,7 @@ extend Backend:
         def emit_call_into_targets(targets: darray[Expr]&, operator: TokenKind, value: Expr, position: Ast::Pos, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             result: ValueType = expression_type(value, local_scope, fns, structs, generics)
             width: usize = tuple_width(result, structs)
-            unchanged: darray[Expr] = receiving_targets(targets, value, width, fns, generics)
+            unchanged: darray[Expr] = receiving_targets(targets, value, width, local_scope, fns, structs, generics)
             # A function that also returns what it changes in place, `-> (count: i64, rows: lmut
             # Rows)`, has a value for each target. The changed one already has its own.
             returns_all: bool = width == targets.count and unchanged.count < targets.count and returns_changed_places(targets, unchanged, result, structs)
@@ -48,13 +48,17 @@ extend Backend:
 
         # The TARGETS that receive what the call in VALUE returns, a tuple of WIDTH values or a
         # single one. Even a shorter tuple may replace an ordinary input alongside a thread.
-        def receiving_targets(targets: darray[Expr]&, value: Expr, width: usize, fns: FnTable&, generics: GenericTable&) -> darray[Expr] can[Abort.Panic, Memory.Allocate]:
+        def receiving_targets(targets: darray[Expr]&, value: Expr, width: usize, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[Expr] can[Abort.Panic, Memory.Allocate]:
             match value:
                 Expr.Paren(inner, _) | Expr.GetElse(inner, _, _) | Expr.Refinement(_, inner, _):
-                    receiving_targets(targets, inner, width, fns, generics)
+                    receiving_targets(targets, inner, width, local_scope, fns, structs, generics)
                 Expr.Call(callee, arguments, argument_names, _):
+                    given: darray[Expr] = [target for target in targets if call_is_given(callee, arguments, target)]
+                    return [target for target in targets] if given.count == 0
+                    return [target for target in targets if not call_is_given(callee, arguments, target)] if width == 0
                     name: sview = called_name(value)
-                    [target for target in targets if not call_is_given(callee, arguments, target) or (width != 0 and not call_lends(name, callee, arguments, argument_names, target, fns, generics))]
+                    reached: ReachedFunctions = called_functions(name, callee, arguments, argument_names, local_scope, fns, structs, generics)
+                    [target for target in targets if not call_is_given(callee, arguments, target) or not call_lends(name, reached, callee, arguments, argument_names, target, fns, generics)]
                 _:
                     [target for target in targets]
 
@@ -79,20 +83,28 @@ extend Backend:
         def call_is_given(callee: Expr, arguments: darray[Expr]&, target: Expr) -> bool can[Abort.Panic]:
             argument_names_place(method_receiver(callee), target) or (any argument in arguments where argument_names_place(argument, target))
 
-        # Each function called NAME that the call can reach takes TARGET by reference.
-        def call_lends(name: sview, callee: Expr, arguments: darray[Expr]&, argument_names: darray[sview @source]&, target: Expr, fns: FnTable&, generics: GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+        # The functions called NAME that the call can run.
+        def called_functions(name: sview, callee: Expr, arguments: darray[Expr]&, argument_names: darray[sview @source]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ReachedFunctions can[Abort.Panic, Memory.Allocate]:
+            receiver: Expr = method_receiver(callee)
+            is_method: bool = not (receiver is Expr.Absent)
+            passed: mutable darray[Expr] = [receiver] if is_method else []
+            passed.extend(arguments)
+            labels: mutable darray[sview] = [""] if is_method and argument_names.count > 0 else []
+            labels.extend(argument_names)
+            receiver_type: ValueType = expression_type(receiver, local_scope, fns, structs, generics) if is_method else ValueType{kind: TypeKind.Unmodeled, bits: 0}
+            functions_reached(callee, name, passed, labels, receiver_type, fns, structs, generics)
+
+        # Each function in REACHED, those called NAME that the call can run, takes TARGET by reference.
+        def call_lends(name: sview, reached: ReachedFunctions&, callee: Expr, arguments: darray[Expr]&, argument_names: darray[sview @source]&, target: Expr, fns: FnTable&, generics: GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
             has_receiver: bool = not (method_receiver(callee) is Expr.Absent)
-            row: mutable i64 = first_function_named(fns, name)
             lends: mutable bool = false
-            while row >= 0 |row, lends|:
-                candidate: usize = row.usize()
-                row <- next_function_named(fns, name, row)
+            for candidate in reached.rows |lends|:
                 continue if not overload_candidate_matches_call_shape(candidate, arguments, argument_names, fns, has_receiver)
                 for position in 0..<fns.param_count[candidate] |lends|:
                     continue if not argument_names_place(passed_argument(callee, arguments, argument_names, candidate, position, fns), target)
                     return false if fns.param_types[fns.param_start[candidate] + position].kind != TypeKind.Ref
                     lends <- true
-            lends or template_lends(name, callee, arguments, target, generics)
+            lends or (reached.has_template and template_lends(name, callee, arguments, target, generics))
 
         # The argument that the call passes to the parameter at POSITION of the function in row CANDIDATE.
         def passed_argument(callee: Expr, arguments: darray[Expr]&, argument_names: darray[sview @source]&, candidate: usize, position: usize, fns: FnTable&) -> Expr can[Abort.Panic, Memory.Allocate]:
