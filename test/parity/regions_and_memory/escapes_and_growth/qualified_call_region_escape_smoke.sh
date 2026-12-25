@@ -56,6 +56,8 @@ expect_refused_returns reject_same_name_imported '18:37-38 26:28-29'
 expect_run accept_qualified_inner
 expect_run accept_same_name
 expect_run accept_same_name_store
+# What a callee grows in its caller's list lies where the owner of the list lies.
+expect_run accept_same_name_growth
 
 [ "$failures" -eq 0 ] || { echo "qualified call region escape smoke: $failures failure(s)" >&2; exit 1; }
 echo "qualified call region escape smoke OK: escapes are refused, inner uses and same-named functions run"
