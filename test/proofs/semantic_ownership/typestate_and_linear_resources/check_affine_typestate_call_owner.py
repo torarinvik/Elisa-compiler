@@ -89,7 +89,7 @@ projection_has_call = function_source(FLOW, "affine_call_projection_has_call")
 if "can Ast::TypeParts with Qualified:" not in type_expression_scope or \
         "Expr.Scope(_, _, _): true" not in qualified_search or \
         "Expr.Refinement(_, predicate, _): affine_call_type_expression_has_scope(predicate)" not in qualified_search or \
-        "callable_function_declaration_visible(rows, name, candidate_module, declaration_line, declaration_offset, lexical_module)" not in declaration_visible or \
+        "callable_function_declaration_visible(rows, name, candidate_module, declaration_line, declaration_offset, lexical_module, table)" not in declaration_visible or \
         "affine_call_type_expression_has_scope(parameter_type)" not in structured_match or \
         "return false if formal_id == 0" not in structured_match or \
         "return true if formal_id == 0" not in structured_match:

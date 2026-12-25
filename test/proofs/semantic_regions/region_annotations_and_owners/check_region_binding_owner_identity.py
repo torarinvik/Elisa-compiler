@@ -72,7 +72,7 @@ smoke = SMOKE.read_text()
 register = function_source(api, "register_region_type_names")
 lookup = function_source(type_table, "type_region_binding_id_at")
 generic_region = function_source(generic_calls, "region_type_id")
-region_escape_param = function_source(region_escape, "region_escape_is_region_param_in")
+region_escape_param = function_source(region_escape, "region_escape_row_is_param")
 destroyed_lookup = function_source(destroyed_sources[0], "region_binding_id_at")
 destroyed_function_regions = function_source(destroyed_sources[0], "function_regions_of_name")
 destroyed_lambda_declarations = function_source(destroyed_sources[3], "check_destroyed_region_declarations")
@@ -137,41 +137,41 @@ if "use_offset: u32" not in scope or "annotation.owner_offset > use_offset" not 
         "local_region_is_in_scope(shadows, annotation.name, annotation.line, annotation.offset)" not in loop_roots:
     raise SystemExit("region qualifier and loop-shadow checks must use exact source scope bounds")
 # With a known offset the lookup binary-searches the first row that starts past the query
-# (rows are in source order) and walks back: the first active row of that name is the newest.
+# (rows are in source order): the last active row of that name before it is the newest.
 local_annotation_at_offset = function_source(local_region, "local_region_annotation_at_offset")
-if "return local_region_annotation_at_offset(annotations, name, before_line, before_offset) if before_offset_known" not in local_annotation_lookup or \
+if "return local_region_annotation_at_offset(chains, annotations, name, before_line, before_offset) if before_offset_known" not in local_annotation_lookup or \
         not all(fragment in local_annotation_lookup for fragment in (
             "before_offset: u32 = 0",
             "before_offset_known: bool = false",
             "candidate_line: u32 = annotations[row].line",
             "continue if candidate_line > before_line or candidate_line < found_line",
             "continue if end_line != 0 and before_line > end_line",
-            "continue if annotations[row].name != name",
+            "named: mutable u32 = first_local_region(chains, annotations, name)",
+            "named <- next_local_region(chains, annotations, name, named)",
         )) or not all(fragment in local_annotation_at_offset for fragment in (
             "if annotations[middle].owner_offset <= before_offset:",
             "low <- middle + 1",
-            "row <- row - 1",
+            "named.usize() < past_query |named: u32 = first_local_region(chains, annotations, name)",
+            "named <- next_local_region(chains, annotations, name, named)",
             "continue if before_offset >= end_offset",
             "continue if end_line != 0 and before_line > end_line",
-            "continue if annotations[row].name != name",
             "found <- annotations[row]",
-            "break",
         )):
     raise SystemExit("local value-region lookup must choose the newest annotation active at the exact source offset")
 if not all(fragment in region_escape for fragment in (
     "Expr.Ident(name, ident_line):",
-    "return local_region_name(annotations, name, line, ident_line.offset, true)",
-)) or "return local_region_name(annotations, name, line, ident_line.offset, true)" not in region_escape_stored_regions:
+    "return local_region_name(catch_context.local_regions, annotations, name, line, ident_line.offset, true)",
+)) or "return local_region_name(catch_context.local_regions, annotations, name, line, ident_line.offset, true)" not in region_escape_stored_regions:
     raise SystemExit("region escape provenance must resolve local value annotations at each identifier's source offset")
-if "local_region_annotation_of(annotations, name, before_line, before_offset, before_offset_known)" not in region_escape:
+if "local_region_annotation_of(chains, annotations, name, before_line, before_offset, before_offset_known)" not in region_escape:
     raise SystemExit("local region name lookup must preserve explicit byte-zero offset presence")
-if "local_region_annotation_of(annotations, name, line.line, line.offset, true)" not in local_region or \
+if "local_region_annotation_of(table.local_region_chains, annotations, name, line.line, line.offset, true)" not in local_region or \
         destroyed_sources[0].count("destroyed_indexed_local_region_annotation(region_index, annotations, source_name, position)") != 2 or \
-        "local_region_annotation_of(annotations, receiver, line, use_offset, true)" not in region_stores or \
-        region_stores.count("local_region_annotation_of(annotations, receiver, line, use_offset, true)") != 2 or \
-        "local_region_name(annotations, growth.receiver, line, use_offset, true)" not in region_stores or \
-        "local_region_name(annotations, target_name, line, target_pos.offset, true)" not in region_assignments or \
-        "local_region_annotation_of(annotations, region_key, line.line, line.offset, true)" not in region_recovery:
+        "local_region_annotation_of(table.local_region_chains, annotations, receiver, line, use_offset, true)" not in region_stores or \
+        region_stores.count("local_region_annotation_of(table.local_region_chains, annotations, receiver, line, use_offset, true)") != 2 or \
+        "local_region_name(table.local_region_chains, annotations, growth.receiver, line, use_offset, true)" not in region_stores or \
+        "local_region_name(table.local_region_chains, annotations, target_name, line, target_pos.offset, true)" not in region_assignments or \
+        "local_region_annotation_of(table.local_region_chains, annotations, region_key, line.line, line.offset, true)" not in region_recovery:
     raise SystemExit("semantic local-region lookup callers must mark available AST offsets as present, including byte zero")
 if "argument_line.line, argument_line.offset" not in type_table:
     raise SystemExit("generic region selector interning must pass the expression's source offset")
@@ -218,7 +218,7 @@ if not all(fragment in atom for fragment in (
     "logical_line_reset_region_id.value == 0 or logical_line_reset_end_region_id.value != 0",
     "owner_offset: 0, end_line: 10, end_offset: 20",
     "owner_offset: 5, end_line: 10, end_offset: 30",
-    "local_region_annotation_of(byte_zero_local_rows, \"zero_value\", 99, 0, true)",
+    "local_region_annotation_of(local_region_chains_from(byte_zero_local_rows), byte_zero_local_rows, \"zero_value\", 99, 0, true)",
     'present_byte_zero_local.region != "first"',
     'owner_offset: 0, end_line: 0, end_offset: 100',
     'owner_offset: 100, end_line: 0, end_offset: 200',

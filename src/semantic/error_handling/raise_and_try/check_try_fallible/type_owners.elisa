@@ -1,0 +1,235 @@
+# Which declaration a type name means in a module, for the choice between overloads.
+extend Semantic:
+    private:
+        def try_overload_type_is_generic_parameter(type_id: u32, declaration: DeclId, annotations: darray[Ast::EnumAnnotation]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if type_id == 0 or declaration.value == INVALID_DECL_ID_VALUE or declaration.value.usize() >= table.symbols.count
+                return false if interned_kind(type_id, table) != SemTypeKind.Named
+                name: sview = interned_name(type_id, table)
+                declaration_symbol: Symbol = table.symbols[declaration.value.usize()]
+                row: mutable u32 = first_annotation_owned(table, annotations, name)
+                while row != ANNOTATION_ROW_NONE |row|:
+                    annotation: Ast::EnumAnnotation = annotations[row.usize()]
+                    row <- next_annotation_owned(table, annotations, name, row)
+                    return true if annotation.name == "__generic_param_identity" and annotation.detail_line == declaration_symbol.line and annotation.offset == declaration_symbol.offset and annotation.module == declaration_symbol.module_owner
+                return false
+
+        def try_overload_type_symbol_is_nominal(symbol: Symbol) -> bool:
+            return symbol.kind == SymbolKind.Struct or symbol.kind == SymbolKind.Enum or symbol.kind == SymbolKind.Alias or (symbol.kind == SymbolKind.Extern and symbol.opaque_extern_type)
+
+        # Non-alias nominal types retain exact declaration markers for static-if rows.
+        # A declaration is excluded only when one of those exact rows proves it inactive;
+        # missing and unresolved markers remain possible candidates.
+        def try_overload_nominal_type_declaration_is_static_inactive(file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, name: sview, declaration_module: sview, declaration_line: u32, declaration_offset: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                row: mutable u32 = first_annotation_at(table, annotations, declaration_line, declaration_offset)
+                while row != ANNOTATION_ROW_NONE |row|:
+                    marker: Ast::EnumAnnotation = annotations[row.usize()]
+                    row <- next_annotation_at(table, annotations, declaration_line, declaration_offset, row)
+                    continue if marker.owner != "__static_if_branch" or marker.name != "__nominal_type_static_branch" or marker.detail_name != name or marker.module != declaration_module
+                    continue if marker.identity_id == 4294967295
+                    branch: (known: bool, selected: bool) = pma_static_if_row_selection(file, marker.identity_id.usize(), declaration_module, table)
+                    return true if branch.known and not branch.selected
+                return false
+
+        # Unlike callable declarations, nominal type visibility is used only to recover
+        # an identity already selected by Core's type resolver. A private declaration is
+        # visible in its own module and descendants, but unrelated private modules must
+        # not poison a same-spelled local or imported type.
+        def try_overload_type_declaration_visible(file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, type_symbol_is_alias: bool, name: sview, declaration_module: sview, declaration_line: u32, declaration_offset: u32, lexical_module: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if type_symbol_is_alias and try_noncall_type_alias_declaration_is_static_inactive(file, annotations, name, declaration_module, declaration_line, declaration_offset, table)
+                return false if not type_symbol_is_alias and try_overload_nominal_type_declaration_is_static_inactive(file, annotations, name, declaration_module, declaration_line, declaration_offset, table)
+                return false if not try_error_alias_module_visible(annotations, declaration_module, lexical_module, table)
+                exact_private: mutable bool = false
+                exact_public: mutable bool = false
+                legacy_private_marker: mutable bool = false
+                row: mutable u32 = first_annotation_named(table, annotations, name)
+                while row != ANNOTATION_ROW_NONE |row, exact_private, exact_public, legacy_private_marker|:
+                    annotation: Ast::EnumAnnotation = annotations[row.usize()]
+                    row <- next_annotation_named(table, annotations, name, row)
+                    continue if annotation.module != declaration_module or (annotation.owner != "__section_private" and annotation.owner != "__section_public")
+                    offsets_known: bool = declaration_offset != FALLIBLE_FUNCTION_NO_OFFSET and annotation.offset != FALLIBLE_FUNCTION_NO_OFFSET
+                    exact_offset: bool = offsets_known and annotation.offset == declaration_offset
+                    exact_line: bool = not offsets_known and annotation.line == declaration_line
+                    if exact_offset or exact_line:
+                        exact_private <- true if annotation.owner == "__section_private"
+                        exact_public <- true if annotation.owner == "__section_public"
+                    elif annotation.owner == "__section_private" and annotation.offset == FALLIBLE_FUNCTION_NO_OFFSET:
+                        legacy_private_marker <- true
+                return false if exact_private and exact_public
+                return try_noncall_module_is_ancestor(declaration_module, lexical_module) if exact_private
+                return true if exact_public
+                return false if legacy_private_marker
+                return true
+
+        def try_overload_type_owner_in_module(file: Ast::File&, name: sview, declaration_module: sview, lexical_module: sview, annotations: darray[Ast::EnumAnnotation]&, table: SymbolTable&) -> (found: bool, ambiguous: bool, owner: sview):
+            can Abort.Panic:
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != SYMBOL_INDEX_ROW_NONE |row, name, declaration_module, lexical_module, annotations, table|:
+                    symbol: Symbol = table.symbols[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                    continue if symbol.name != name or symbol.module_owner != declaration_module or not try_overload_type_symbol_is_nominal(symbol)
+                    return (true, false, declaration_module) if try_overload_type_declaration_visible(file, annotations, symbol.kind == SymbolKind.Alias, name, declaration_module, symbol.line, symbol.offset, lexical_module, table)
+                return (false, false, declaration_module)
+
+        def try_overload_unresolved_wildcard_type_owner(file: Ast::File&, name: sview, lexical_module: sview, annotations: darray[Ast::EnumAnnotation]&, table: SymbolTable&) -> (found: bool, ambiguous: bool, owner: sview, scope_length: usize):
+            can Abort.Panic:
+                found: mutable bool = false
+                ambiguous: mutable bool = false
+                owner: mutable sview = ""
+                scope_length: mutable usize = 0.usize()
+                binding_row: mutable u32 = first_annotation_owned(table, annotations, "__try_unresolved_static_binding")
+                while binding_row != ANNOTATION_ROW_NONE |binding_row, found, ambiguous, owner, scope_length|:
+                    binding: Ast::EnumAnnotation = annotations[binding_row.usize()]
+                    binding_row <- next_annotation_owned(table, annotations, "__try_unresolved_static_binding", binding_row)
+                    continue if binding.name != "__binding_wildcard_import" or not try_noncall_module_is_ancestor(binding.module, lexical_module)
+                    candidate_count: mutable usize = 0.usize()
+                    candidate_owner: mutable sview = ""
+                    candidate_ambiguous: mutable bool = false
+                    symbol_row: mutable u32 = symbol_chain_head(table, name)
+                    while symbol_row != SYMBOL_INDEX_ROW_NONE |symbol_row, candidate_count, candidate_owner, candidate_ambiguous|:
+                        symbol: Symbol = table.symbols[symbol_row.usize()]
+                        symbol_row <- table.symbol_name_next[symbol_row.usize()]
+                        continue if symbol.name != name or not try_overload_type_symbol_is_nominal(symbol)
+                        # The sentinel's detail_name is already the canonical target
+                        # assembled while filtering the original relative using row.
+                        continue if symbol.module_owner != binding.detail_name
+                        continue if not try_overload_type_declaration_visible(file, annotations, symbol.kind == SymbolKind.Alias, name, symbol.module_owner, symbol.line, symbol.offset, lexical_module, table)
+                        candidate_ambiguous <- true if candidate_count > 0.usize() and candidate_owner != symbol.module_owner
+                        candidate_count <- candidate_count + 1.usize()
+                        candidate_owner <- symbol.module_owner
+                    continue if candidate_count == 0.usize()
+                    if not found or binding.module.len > scope_length:
+                        found <- true
+                        ambiguous <- candidate_ambiguous
+                        owner <- candidate_owner
+                        scope_length <- binding.module.len
+                    elif binding.module.len == scope_length:
+                        ambiguous <- true if candidate_ambiguous or owner != candidate_owner
+                return (found, ambiguous, owner, scope_length)
+
+        def try_overload_unresolved_selective_import_can_bind_type(file: Ast::File&, binding: Ast::EnumAnnotation, name: sview, lexical_module: sview, annotations: darray[Ast::EnumAnnotation]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                # A function/value import cannot change nominal type identity. Pair the
+                # unresolved import with its exact source row and require a visible type
+                # declaration before making owner lookup uncertain.
+                source_found: mutable bool = false
+                source_name: mutable sview = ""
+                source_row: mutable u32 = first_annotation_at(table, annotations, binding.line, binding.offset)
+                while source_row != ANNOTATION_ROW_NONE |source_row, source_found, source_name|:
+                    source: Ast::EnumAnnotation = annotations[source_row.usize()]
+                    source_row <- next_annotation_at(table, annotations, binding.line, binding.offset, source_row)
+                    if source.owner == "__from_src" and source.module == binding.module:
+                        source_found <- true
+                        source_name <- source.name
+                        break
+                return false if not source_found or source_name == ""
+                symbol_row: mutable u32 = symbol_chain_head(table, name)
+                while symbol_row != SYMBOL_INDEX_ROW_NONE |symbol_row|:
+                    symbol: Symbol = table.symbols[symbol_row.usize()]
+                    symbol_row <- table.symbol_name_next[symbol_row.usize()]
+                    continue if symbol.name != name or not try_overload_type_symbol_is_nominal(symbol)
+                    continue if not callable_import_module_matches_target(symbol.module_owner, binding.module, source_name)
+                    return true if try_overload_type_declaration_visible(file, annotations, symbol.kind == SymbolKind.Alias, name, symbol.module_owner, symbol.line, symbol.offset, lexical_module, table)
+                return false
+
+        # Reconstruct Core's type-name owner from the declaration's lexical scope. Local
+        # and ancestor declarations precede imports; selective imports precede wildcard
+        # imports. This keeps an unimported same-named declaration in a private module out
+        # of the decision while still returning unknown for genuinely colliding imports.
+        def try_overload_nominal_type_owner_for_module(file: Ast::File&, name: sview, lexical_module: sview, annotations: darray[Ast::EnumAnnotation]&, table: SymbolTable&) -> (found: bool, ambiguous: bool, owner: sview):
+            can Abort.Panic:
+                return (false, false, "") if name == ""
+                scope_module: mutable sview = lexical_module
+                while true |scope_module, annotations, table, name, lexical_module|:
+                    local: (found: bool, ambiguous: bool, owner: sview) = try_overload_type_owner_in_module(file, name, scope_module, lexical_module, annotations, table)
+                    return local if local.found or local.ambiguous
+                    break if scope_module == ""
+                    scope_module <- try_noncall_module_parent(scope_module)
+
+                selective_seen: mutable bool = false
+                # The rows that name the type, and those that stand for an import nobody could decide,
+                # together in the order of the table.
+                named_row: mutable u32 = first_annotation_named(table, annotations, name)
+                unresolved_row: mutable u32 = first_annotation_owned(table, annotations, "__try_unresolved_static_binding")
+                while named_row != ANNOTATION_ROW_NONE or unresolved_row != ANNOTATION_ROW_NONE |named_row, unresolved_row, selective_seen|:
+                    row: u32 = named_row if named_row < unresolved_row else unresolved_row
+                    named_row <- next_annotation_named(table, annotations, name, row) if named_row == row
+                    unresolved_row <- next_annotation_owned(table, annotations, "__try_unresolved_static_binding", row) if unresolved_row == row
+                    binding: Ast::EnumAnnotation = annotations[row.usize()]
+                    if binding.owner == "__try_unresolved_static_binding" and binding.name == "__from_member" and binding.detail_name == name and try_noncall_module_is_ancestor(binding.module, lexical_module):
+                        return (false, true, "") if try_overload_unresolved_selective_import_can_bind_type(file, binding, name, lexical_module, annotations, table)
+                    continue if selective_seen or binding.owner != "__from_member" or binding.name != name
+                    source_row: mutable u32 = first_annotation_at(table, annotations, binding.line, binding.offset)
+                    while source_row != ANNOTATION_ROW_NONE |source_row, selective_seen|:
+                        source: Ast::EnumAnnotation = annotations[source_row.usize()]
+                        source_row <- next_annotation_at(table, annotations, binding.line, binding.offset, source_row)
+                        continue if source.owner != "__from_src" or source.module != binding.module
+                        selective_seen <- true
+                        count: mutable usize = 0.usize()
+                        selected_owner: mutable sview = ""
+                        symbol_row: mutable u32 = symbol_chain_head(table, name)
+                        while symbol_row != SYMBOL_INDEX_ROW_NONE |symbol_row, count, selected_owner|:
+                            symbol: Symbol = table.symbols[symbol_row.usize()]
+                            symbol_row <- table.symbol_name_next[symbol_row.usize()]
+                            continue if symbol.name != name or not try_overload_type_symbol_is_nominal(symbol)
+                            continue if not callable_import_module_matches_target(symbol.module_owner, binding.module, source.name)
+                            if not try_overload_type_declaration_visible(file, annotations, symbol.kind == SymbolKind.Alias, name, symbol.module_owner, symbol.line, symbol.offset, lexical_module, table):
+                                continue
+                            count <- count + 1.usize()
+                            selected_owner <- symbol.module_owner
+                        return (count > 0.usize(), false, selected_owner) if count > 0.usize()
+                        return (false, false, "")
+
+                wildcard_found: mutable bool = false
+                wildcard_ambiguous: mutable bool = false
+                wildcard_scope_length: mutable usize = 0.usize()
+                wildcard_owner: mutable sview = ""
+                wildcard_row: mutable u32 = first_annotation_named(table, annotations, "__binding_wildcard_import")
+                while wildcard_row != ANNOTATION_ROW_NONE |wildcard_row, wildcard_found, wildcard_ambiguous, wildcard_scope_length, wildcard_owner|:
+                    binding: Ast::EnumAnnotation = annotations[wildcard_row.usize()]
+                    wildcard_row <- next_annotation_named(table, annotations, "__binding_wildcard_import", wildcard_row)
+                    continue if not try_noncall_module_is_ancestor(binding.module, lexical_module)
+                    symbol_row: mutable u32 = symbol_chain_head(table, name)
+                    while symbol_row != SYMBOL_INDEX_ROW_NONE |symbol_row, wildcard_found, wildcard_ambiguous, wildcard_scope_length, wildcard_owner|:
+                        symbol: Symbol = table.symbols[symbol_row.usize()]
+                        symbol_row <- table.symbol_name_next[symbol_row.usize()]
+                        continue if symbol.name != name or not try_overload_type_symbol_is_nominal(symbol)
+                        continue if not callable_import_module_matches_target(symbol.module_owner, binding.module, binding.owner)
+                        continue if not try_overload_type_declaration_visible(file, annotations, symbol.kind == SymbolKind.Alias, name, symbol.module_owner, symbol.line, symbol.offset, lexical_module, table)
+                        if not wildcard_found or binding.module.len > wildcard_scope_length:
+                            wildcard_found <- true
+                            wildcard_ambiguous <- false
+                            wildcard_scope_length <- binding.module.len
+                            wildcard_owner <- symbol.module_owner
+                        elif binding.module.len == wildcard_scope_length:
+                            wildcard_ambiguous <- true if wildcard_owner != symbol.module_owner
+                unresolved_wildcard: (found: bool, ambiguous: bool, owner: sview, scope_length: usize) = try_overload_unresolved_wildcard_type_owner(file, name, lexical_module, annotations, table)
+                unresolved_wildcard_can_change_owner: bool = unresolved_wildcard.found and (not wildcard_found or unresolved_wildcard.scope_length > wildcard_scope_length or (unresolved_wildcard.scope_length == wildcard_scope_length and (unresolved_wildcard.ambiguous or unresolved_wildcard.owner != wildcard_owner)))
+                return (false, true, "") if unresolved_wildcard_can_change_owner
+                return (wildcard_found and not wildcard_ambiguous, wildcard_ambiguous, wildcard_owner)
+
+        def try_overload_nominal_type_owner(file: Ast::File&, name: sview, declaration: DeclId, annotations: darray[Ast::EnumAnnotation]&, table: SymbolTable&) -> (found: bool, ambiguous: bool, owner: sview):
+            can Abort.Panic:
+                return (false, false, "") if declaration.value == INVALID_DECL_ID_VALUE or declaration.value.usize() >= table.symbols.count
+                return try_overload_nominal_type_owner_for_module(file, name, table.symbols[declaration.value.usize()].module_owner, annotations, table)
+
+        def try_noncall_type_alias_declaration_is_static_inactive(file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, alias_name: sview, current_module: sview, declaration_line: u32, declaration_offset: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                unresolved_branch: mutable bool = false
+                # One marker is emitted per ancestor, outer-to-inner. A selected or
+                # unknown outer row cannot decide whether a later inner row is inactive.
+                row: mutable u32 = first_annotation_at(table, annotations, declaration_line, declaration_offset)
+                while row != ANNOTATION_ROW_NONE |row, unresolved_branch|:
+                    marker: Ast::EnumAnnotation = annotations[row.usize()]
+                    row <- next_annotation_at(table, annotations, declaration_line, declaration_offset, row)
+                    continue if marker.owner != "__static_if_branch" or marker.name != "__type_alias_static_branch" or marker.detail_name != alias_name or marker.module != current_module
+                    if marker.identity_id == 4294967295:
+                        unresolved_branch <- true
+                        continue
+                    branch: (known: bool, selected: bool) = pma_static_if_row_selection(file, marker.identity_id.usize(), marker.module, table)
+                    return true if branch.known and not branch.selected
+                    unresolved_branch <- true if not branch.known
+                return false if unresolved_branch
+                return false
