@@ -6,7 +6,7 @@
 # once passed without a word, and the program went on with a value that nobody had set. So did one of
 # an error set that `error[..]` names by some of its variants, by another name or by a parameter.
 #
-# Both compilers run the first four programs at -O0 and -O2 and refuse each of the others but
+# Both compilers run the first five programs at -O0 and -O2 and refuse each of the others but
 # arms_by_alias, which Stage1 alone runs.
 set -euo pipefail
 
@@ -26,7 +26,7 @@ fail() { echo "errors of a call smoke FAIL: $1" >&2; exit 1; }
 [[ -x "$ELISACORE_BIN" ]] || fail "stage0 unavailable at $ELISACORE_BIN"
 [[ -x "$CLANG" && -f "$RUNTIME" ]] || fail "no clang or no runtime object to link with"
 
-for program in followed_calls beside_a_raising_module named_error_sets named_by_alias arms_by_alias; do
+for program in followed_calls fitted_arguments beside_a_raising_module named_error_sets named_by_alias arms_by_alias; do
     compilers=("$ELISACORE_BIN" "$STAGE1")
     # Stage0 compares an arm with the path of the error set as they are written.
     [[ "$program" == arms_by_alias ]] && compilers=("$STAGE1")
