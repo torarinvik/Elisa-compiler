@@ -87,7 +87,7 @@ if not all(fragment in call_name for fragment in (
         "error_call_name_from_parts(file, callee",
         "error_call_name(file, inner")) or not all(fragment in call_parts for fragment in (
         "def error_call_name_from_parts(file: Ast::File&",
-        "catch_module_qualifier_alias_target(annotations, qualifier, lexical_module, call_pos.line, call_pos.offset)",
+        "catch_module_qualifier_alias_target(annotations, qualifier, lexical_module, call_pos.line, call_pos.offset, table)",
         "alias_target.uncertain",
         'return sview("", 0, 0) if alias_target.uncertain',
         "error_union_visible_callable_module(file, declarations")):
@@ -124,11 +124,11 @@ if not all(fragment in entrypoint for fragment in (
         "check_error_union_unhandled_decls(file.top_decls, file.top_decls, annotations, file")):
     raise SystemExit("error-union call lookup must consume branch-filtered imports and file context")
 if not all(fragment in forwarded_call for fragment in (
-        'marker.owner != "__arg_forward"',
-        "marker.line != call_pos.line",
-        "marker.offset != call_pos.offset")) or not all(fragment in fallible_declaration for fragment in (
-        "marker.offset != declaration_offset",
-        "module_row.offset == marker.offset")) or any(fragment in fallible_declaration for fragment in (
+        'annotations[row.usize()].owner == "__arg_forward"',
+        "first_annotation_at(table, annotations, call_pos.line, call_pos.offset)",
+        "next_annotation_at(table, annotations, call_pos.line, call_pos.offset, row)")) or not all(fragment in fallible_declaration for fragment in (
+        "first_annotation_at(table, annotations, declaration_line, declaration_offset)",
+        "error_return_is_of_module(annotations, marker, declaration_module, table)")) or any(fragment in fallible_declaration for fragment in (
         "declaration_offset != 0",
         "module_row.offset != 0")):
     raise SystemExit("ErrorUnion call/declaration identity must compare exact offsets, including byte offset zero")

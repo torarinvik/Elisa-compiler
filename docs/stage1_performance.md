@@ -429,6 +429,26 @@ summaries of `store_through_summary.elisa` reading each function once and arenas
 chaining larger ones, both compilers in one run: whole check 95.9 -> 55.3 s, resolve_declarations 32.8 -> 3.3 s. The messages
 are the same, byte for byte.
 
+### Lists for the parser's effects and for the checks of `try`
+
+The parser asks about its own annotation rows while it copies effect templates. `EffectQuestionRows`
+(`src/parser/effects/effect_annotation_rows.elisa`) lists the rows that mark a template, name a requirement, declare an
+operation or hold a callback, and chains the effects by name. A row of one of these kinds is added by the function that also
+lists it (`record_effect_template` and its neighbours), never by a plain `push`.
+
+The checks of `try`, of `catch` and of errors nobody handles walk the chains of `AnnotationChains`, which also lists the
+module aliases. `check_try_fallible` collects the program's callables once, and each module adds only which of them it sees.
+
+Serial checks of three units of Elisa Learn on a Mac with other work on it, the least of three runs of each compiler in turn:
+
+| Unit | Processor time | `check_try_fallible` | `parse` | Peak memory |
+|---|---|---|---|---|
+| networks | 18.6 -> 14.7 s | 2.50 -> 0.56 s | 2.20 -> 1.30 s | 3.46 -> 3.80 GB |
+| predictions | 8.9 -> 5.7 s | 1.98 -> 0.38 s | 1.17 -> 0.56 s | 2.15 -> 1.84 GB |
+| mixtures | 5.9 -> 4.2 s | 0.93 -> 0.20 s | 0.55 -> 0.34 s | 1.30 -> 1.20 GB |
+
+The compiler's own source takes as long as before. The messages are the same.
+
 ### Parallel per-function checking: inventory and plan
 
 408 `PhaseTimer::minor("sem:...")` passes in `src/semantic/semantic_api.elisa`. Apart from
