@@ -51,7 +51,7 @@ def parts_of(entries):
             due[current] = (index, [])
         elif DONE_RE.match(text):
             current = None
-        elif current and kind == "call":
+        elif current:
             due[current][1].append(index)
     return {name: (ahead.get(name), *due.get(name, (None, []))) for name in {**ahead, **due}}
 
@@ -65,16 +65,21 @@ READ_RE = re.compile(r"\.diagnostics\b")
 SAME_KIND_RE = re.compile(r"\.kind == \w+\.kind\b")
 ASKED_KIND_RE = re.compile(r"\.kind == (\w+)\b(?![.:])")
 ONLY_KIND_RE = re.compile(r"\.kind == DiagnosticKind\.(\w+)|continue if \w+\.kind != DiagnosticKind\.(\w+)")
+# A predicate that is asked about the kind of a diagnostic.
+KIND_ASKED_RE = re.compile(r"\b(\w+)\([^()]*\.kind\)")
 KIND_SET_RE = re.compile(r"\.kind in \{([^}]*)\}")
+STORED_RE = re.compile(r"\btable\.(\w+)(?:\.\w+)* <-")
 # Stands for the kinds that the check itself can add.
 ITS_OWN = "its own"
 # Stands for the kinds that the callers name.
 ASKED = "asked"
 
 
-def named_kinds(line):
+def named_kinds(line, defs):
     """The kinds that LINE restricts itself to."""
     kinds = {first or second for first, second in ONLY_KIND_RE.findall(line)}
+    for predicate in KIND_ASKED_RE.findall(line):
+        kinds |= {kind for told in windows.code_lines(defs, predicate) for kind in windows.KIND_RE.findall(told)} if predicate in defs else set()
     for listed in KIND_SET_RE.findall(line):
         kinds |= set(windows.KIND_RE.findall(listed))
     if SAME_KIND_RE.search(line):
@@ -90,7 +95,7 @@ def heeded_kinds(defs, name):
     marks = {match.group(1) for line in lines for match in [MARK_RE.match(line)] if match}
     # Indexes that begin at a mark reach only what was added since.
     since = {first or third for line in lines for first, second, third, fourth in FROM_MARK_RE.findall(line) if (second or fourth) in marks}
-    of_function = set().union(*(named_kinds(line) for line in lines)) if lines else set()
+    of_function = set().union(*(named_kinds(line, defs) for line in lines)) if lines else set()
     kinds = set()
     for line in lines:
         if not READ_RE.search(line) or MARK_RE.match(line):
@@ -104,7 +109,7 @@ def heeded_kinds(defs, name):
                 continue
             return None
         indexes = set(INDEX_RE.findall(rest))
-        if named := named_kinds(line):
+        if named := named_kinds(line, defs):
             kinds |= named
         elif indexes and indexes <= since or not READ_RE.search(rest):
             continue
@@ -131,7 +136,7 @@ def part_problems(info, defs, source_lines, start, end, arms, runtime, defaults)
     def reached(indexes):
         found = set()
         for index in indexes:
-            for name in entries[index][2] if entries[index][1] == "call" else ():
+            for name in windows.functions_of(entries[index], info):
                 if name not in closures:
                     closures[name] = windows.closure(info, name, runtime | {windows.DROP})
                 found |= closures[name]
@@ -188,7 +193,9 @@ def part_problems(info, defs, source_lines, start, end, arms, runtime, defaults)
                 for function in sorted(inside):
                     if any(ask.search(line) for line in windows.code_lines(defs, function)):
                         problems.append(f"part {name}: {function} reads assignment_types.{noted}, which a statement after its fork notes")
-        for field in sorted(written(between)):
+        # What the pipeline itself stores between the fork and the place.
+        stored = {field for index in range(fork, place) for field in STORED_RE.findall(entries[index][3])} - {"diagnostics"} - WORKING_FIELDS
+        for field in sorted(written(between) | stored):
             if found := readers(field, inside):
                 problems.append(f"part {name}: {found[0]} reads {field}, which a statement after its fork writes")
         for field in sorted(written(inside)):
