@@ -34,6 +34,93 @@ extend Semantic:
                 visible: darray[u32] = [row for row in named if is_visible_function(method, table.assignment_types.function_parameters[row.usize()].module, table.assignment_types.module, position, table)]
                 visible if visible.count > 0 else named
 
+        # Whether the method call GIVEN, whose receiver is its first argument, is one of the GENERIC
+        # functions in sight: none of OWN, those that take the receiver's type, takes the other
+        # arguments, and one of GENERIC takes the whole call. `first.max(second)` runs
+        # `max[T](first: T, second: T)` as `max(first, second)` does, whatever `max(u64, Big)` takes.
+        def is_generic_method_call(own: darray[u32]&, generic: darray[u32]&, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if own.count == 0 or generic.count == 0 or given.values.count < 2
+                return false if any row in own where (takes_whole_call(row, given, type_arguments, locals, globals, table) can Global{Read,Write})
+                any row in generic where (takes_whole_call(row, given, type_arguments, locals, globals, table) can Global{Read,Write})
+
+        # Whether nothing in GIVEN clashes with its parameter of the function at ROW.
+        def takes_whole_call(row: u32, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                never_takes: bool = generic_never_takes(row, given, type_arguments, locals, globals, table) can Global{Read,Write}
+                return false if never_takes
+                clashing: (clash: TypeClash, number: usize) = find_argument_clash(row, given, 0, true, type_arguments, locals, globals, table) can Global{Read,Write}
+                clashing.clash.source == 0 and takes_argument_count(row, given.values.count, table)
+
+        # Whether the generic function at ROW surely does not take GIVEN. The types of its parameters
+        # are not known without the type arguments, but the form of some is, and so is that one type
+        # parameter stands for one type. TYPE_ARGUMENTS written in the call name that type.
+        def generic_never_takes(row: u32, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return false if not is_generic_function(row, table)
+                declared: FunctionParameters = table.assignment_types.function_parameters[row.usize()]
+                type_parameters: darray[sview] = type_parameters_at(table, declared.line, declared.offset)
+                numbers: darray[usize] = [(position if label == "" else labelled_parameter(declared.parameters, label)) for position, label in given.labels.enumerate()]
+                for position, number in numbers.enumerate() |table, bound: darray[(name: sview, position: usize)] = [], never: bool = false| -> never:
+                    break if never
+                    continue if number >= declared.parameters.count
+                    written: Ast::Expr = declared.parameters[number].type_expression
+                    form: ValueForm = applied_type_form(written, type_parameters, table)
+                    if form != ValueForm.Unknown:
+                        never <- is_of_other_form(given_number_type(given.values[position], locals, globals, table), form, table)
+                    elif type_arguments.count == 0 and is_open_parameter(plain_type_expression(written), type_parameters):
+                        name: sview = ident_name_of(plain_type_expression(written))
+                        earlier: darray[usize] = [binding.position for binding in bound if binding.name == name]
+                        if earlier.count == 0:
+                            bound.push((name: name, position: position))
+                        else:
+                            never <- are_two_bindings(given.values[earlier[0]], given.values[position], locals, globals, table)
+
+        # The form of a type written with arguments, in a function with TYPE_PARAMETERS: a record for
+        # `InlineVec[T, N]&`, a sequence for `view[T]` and `T[4]`, and unknown for any other.
+        def applied_type_form(type_expression: Ast::Expr, type_parameters: darray[sview]&, table: SymbolTable&) -> ValueForm:
+            can Abort.Panic:
+                name: sview = applied_type_name(type_expression)
+                return ValueForm.Unknown if name == ""
+                return ValueForm.Record if names_parameterised_struct(name, table)
+                is_sequence: bool = name in {"view", "darray"} or (any parameter in type_parameters where parameter == name)
+                ValueForm.Sequence if is_sequence else ValueForm.Unknown
+
+        # The name `InlineVec` of the type `InlineVec[T, N]&`, and "" for one without arguments.
+        def applied_type_name(type_expression: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match plain_type_expression(type_expression):
+                    Ast::Expr.Index(head, _, _) | Ast::Expr.IndexN(head, _, _): ident_name_of(head)
+                    _: ""
+
+        # `T` of `T`, `T&` and `mutable T&`.
+        def plain_type_expression(type_expression: Ast::Expr) -> Ast::Expr:
+            match type_expression:
+                Ast::Expr.Paren(inner, _) | Ast::Expr.Unary(_, inner, _): plain_type_expression(inner)
+                _: type_expression
+
+        # Whether a value of the type SOURCE is none for a parameter of the form EXPECTED, a struct
+        # or a sequence. An address of a number may be that of an array.
+        def is_of_other_form(source: u32, expected: ValueForm, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                actual: ValueForm = value_form(assignment_type_kind(bare_assignment_type(source, table), table))
+                return actual in {ValueForm.Number, ValueForm.Truth, ValueForm.Text} if expected == ValueForm.Record
+                actual in {ValueForm.Truth, ValueForm.Record} or (actual == ValueForm.Number and not is_reference_assignment(source, table))
+
+        # Whether FIRST and SECOND, given for one type parameter, are surely of two types. The first
+        # of them settles the type; another number is converted to it, but no fraction to a whole one.
+        def are_two_bindings(first: Ast::Expr, second: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                settled: u32 = given_number_type(first, locals, globals, table)
+                given: u32 = given_number_type(second, locals, globals, table)
+                return false if settled == 0 or given == 0
+                expected: AssignmentType = assignment_type_at(bare_assignment_type(settled, table), table)
+                actual: AssignmentType = assignment_type_at(bare_assignment_type(given, table), table)
+                if expected.kind == AssignmentTypeKind.Number and actual.kind == AssignmentTypeKind.Number:
+                    return not is_literal_arithmetic(first) and expected.name[0] != 'f' and actual.name[0] == 'f'
+                return true if expected.kind != actual.kind and expected.kind in {AssignmentTypeKind.Number, AssignmentTypeKind.Boolean} and actual.kind in {AssignmentTypeKind.Number, AssignmentTypeKind.Boolean}
+                never_stands_for(settled, given, table)
+
         # Whether `value.METHOD()` at POSITION asks for a view of a whole array of RECEIVER_TYPE by
         # a method that only its slice has, and that no function of the program provides.
         def is_unsliced_view(method: sview, receiver_type: u32, position: Ast::Pos, table: mutable SymbolTable&) -> bool:

@@ -1,11 +1,34 @@
 # Returning a grown container
 
-The in-place darray methods `push`, `extend`, `reserve`, `resize`, `clear` and `truncate`
-change their receiver and yield it as a reference, `mutable darray[E]&`. They don't yield a
-new value.
+The darray methods `push`, `extend`, `reserve`, `resize`, `clear` and `truncate` change their
+receiver in place. What such a call gives depends on who holds the receiver.
 
-That reference can't be returned from a function declared `-> darray[E]`, because doing so
-would copy the value out of a reference:
+## A list that nobody else holds
+
+The call gives the list itself where nobody else holds the receiver: the result by value of a
+call, a list written out, a comprehension, a `clone()`, or a chain of these methods on one of them.
+
+```elisa
+def with_last(values: view[i64], last: i64) -> darray[i64]:
+    [value * 2 for value in values].push(last)
+
+receipt: darray[u8] = encode(prefix).push(10)
+bounds: darray[f32] = [0.5, 1.5].push(highest)
+grown: darray[i64] = kept.clone().extend(more).push(-1)
+```
+
+The list is made once, and each method changes that one. It lives and grows in the region of the
+place that takes the result. A list written out and a comprehension have the element type of that
+place, as they do without the call.
+
+`try` guards the whole expression after it. Put the call that may raise an error in parentheses,
+so that the list is there before it is changed: `(try rows()).push(last)`.
+
+## A list with a name
+
+A name, a field, an element or a reference still leads to the list afterwards, so there the call
+gives a reference to it, `mutable darray[E]&`. A function declared `-> darray[E]` can't return
+that, because two lists would share their elements:
 
 ```elisa
 def finish(queue: mutable darray[u8]) -> darray[u8]:
@@ -20,22 +43,21 @@ def finish(queue: mutable darray[u8]) -> darray[u8]:
     return queue
 ```
 
-The same applies when the reference is copied into a by-value initializer. That includes a call
-on another call's result and a value block that ends in the in-place call:
+The same applies when the reference is copied into a by-value initializer, also at the end of a
+value block:
 
 ```elisa
-receipt: darray[u8] = encode(prefix).push(10)   # error: variable "receipt" expects darray[u8], got mutable darray[u8]&
+copy: darray[u8] = room.bytes.push(10)   # error: variable "copy" expects darray[u8], got mutable darray[u8]&
 target: darray[u8] =
     buffer: mutable darray[u8] = []
-    buffer.resize(n)                             # error: the block's value is the reference
+    buffer.resize(n)                     # error: the block's value is the reference
 ```
 
-Bind the value first, then thread it: `receipt: mutable darray[u8] = encode(prefix)`, then
-`receipt <- receipt.push(10)`. In a block, write `buffer <- buffer.resize(n)` and end the block
-with `buffer`.
+In a block, write `buffer <- buffer.resize(n)` and end the block with `buffer`. For a list of its
+own beside `room.bytes`, change a clone: `room.bytes.clone().push(10)`.
 
-Both compilers reject these forms at check time. Regression fixture:
-`test/parity/regions_and_memory/escapes_and_growth/grown_return_smoke.sh`.
+Stage0 also refuses the calls on a list that nobody else holds. The compiler's own source, and the
+files of the standard library that it includes, therefore give such a list a name first.
 
 ## Appending text
 

@@ -104,9 +104,10 @@ extend Backend:
         # Null for another method, and when a step declines.
         def emit_darray_update_value(receiver: Expr, object: Expr, method: sview, arguments: darray[Expr]&, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return null if not darray_address_update(method, arguments.count)
-            if object is Expr.Call(prefix_callee, prefix_arguments, _, prefix_line):
+            earlier: Expr = paren_stripped_expression(object)
+            if earlier is Expr.Call(prefix_callee, prefix_arguments, _, prefix_line):
                 if prefix_callee is Expr.Field(prefix_object, prefix_method, _):
-                    if is_darray_address_update(object):
+                    if is_darray_address_update(earlier):
                         return null if (emit_darray_update_value(receiver, prefix_object, prefix_method, prefix_arguments, prefix_line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) == null
             if (emit_darray_update_in_place(receiver, method, arguments, line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is slot:
                 return LLVMBuildLoad2(builder, darray_llvm_type(structs, ctx), slot, "darray.updated")
@@ -127,11 +128,43 @@ extend Backend:
                     return receiver
             expression
 
-        # The place a chain of in-place darray updates starts from: `xs` in
-        # `xs.truncate(n).push(v)`.
-        def threaded_chain_receiver(expression: Expr) -> Expr:
-            while is_darray_address_update(receiver) |receiver: mutable Expr = expression| -> receiver:
-                receiver <- call_receiver(receiver)
+        # What a chain of in-place darray updates starts from: the place `xs` in
+        # `xs.truncate(n).push(v)`, or the call `made()` in `made().push(v)`.
+        def threaded_chain_receiver(expression: Expr) -> Expr can[Abort.Panic]:
+            while is_darray_address_update(receiver) |receiver: mutable Expr = paren_stripped_expression(expression)| -> receiver:
+                receiver <- paren_stripped_expression(call_receiver(receiver))
+
+        # The type of the list that ROOT, what a chain of updates starts from, makes, at DEPTH of an
+        # expression's type. Unmodeled for a place and for what makes none.
+        def made_list_type(root: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, depth: i64) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            made: ValueType = match root:
+                Expr.Array(_, _): iterable_darray_type(root, local_scope, fns, structs, generics)
+                Expr.Comprehension(_, _, _, _, _, _): written_collection_type(root, unmodeled_type(), local_scope, fns, structs, generics)
+                Expr.Call(_, _, _, _): expression_type_depth(root, local_scope, fns, structs, generics, depth)
+                _: unmodeled_type()
+            made if made.kind == TypeKind.DArray else unmodeled_type()
+
+        # `OBJECT.METHOD(ARGUMENTS)` where ROOT, what the chain starts from, makes a list of
+        # LIST_TYPE, which nobody else holds then: makes it once, updates it by each step, and
+        # gives it. It grows in the region that the statement gives its result.
+        def emit_made_list_update(root: Expr, list_type: ValueType, object: Expr, method: sview, arguments: darray[Expr]&, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            mark: usize = scope_mark(local_scope)
+            made: Expr = get (hold_in_local(root, list_type, ".darray.receiver", line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            mark_last_local_arena(local_scope, runtime.arena)
+            updated: LLVMValueRef? = emit_darray_update_value(made, object, method, arguments, line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            scope_restore(local_scope, mark)
+            updated
+
+        # The same for the update EXPRESSION of a list written out or a comprehension where a darray
+        # of the type EXPECTED is wanted, whose elements the list then has. Not SELECTED for any other.
+        def emit_written_list_update(expression: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> (selected: bool, value: LLVMValueRef?) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return (false, null) if expected.kind != TypeKind.DArray or not is_darray_address_update(expression)
+            root: Expr = threaded_chain_receiver(expression)
+            return (false, null) if not (root is Expr.Array(_, _)) and not (root is Expr.Comprehension(_, _, _, _, _, _))
+            if expression is Expr.Call(Expr.Field(object, method, line), arguments, _, _):
+                updated: LLVMValueRef? = emit_made_list_update(root, expected, object, method, arguments, line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                return (true, updated)
+            (false, null)
 
         # The view that a list written or made in SOURCE gives where it is sliced, as in
         # `[0 for _ in 0..<count][:]`: its elements are those of TARGET_TYPE, as they are without
