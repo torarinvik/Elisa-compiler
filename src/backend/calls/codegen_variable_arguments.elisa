@@ -1,0 +1,85 @@
+# Stage1 backend — the storage of a local `va_list` where C's type is a record.
+#
+# The value of such a local is the address of its record, which is what C passes on, and so is
+# the address of the local: `va_start(&arguments)` fills the record. `zeroed` makes a new record.
+# Where a `va_list` is one pointer, a local of the type is an ordinary one.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        def variable_argument_list_form(structs: StructTable&) -> CVariableArguments::ListForm can[Abort.Panic]:
+            CVariableArguments::list_form(target_predicate("ELISA_TARGET_OS_MACOS", structs), target_predicate("ELISA_TARGET_OS_WINDOWS", structs), target_predicate("ELISA_TARGET_OS_WASM", structs), target_predicate("ELISA_TARGET_ARCH_X86_64", structs), target_predicate("ELISA_TARGET_ARCH_ARM64", structs))
+
+        # The arguments of one kind that came in registers: the byte of the record that holds the
+        # position of the next one, the bytes each takes, and the position where they end.
+        struct SavedRegisters:
+            position: u64
+            step: u64
+            end: u64
+
+        def advanced_address(address: LLVMValueRef, offset: LLVMValueRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate]:
+            offsets: mutable darray[LLVMValueRef] = [offset]
+            LLVMBuildGEP2(builder, LLVMInt8TypeInContext(ctx), address, ((&offsets[0]).cast[void&] can Unsafe.PointerCast), 1, "va_arg.address")
+
+        # Reads the next argument of type WANTED from the RECORD of x86-64, as the System V ABI
+        # says: from the saved registers while there are some, and then from the stack. LLVM has an
+        # instruction for it, which clang never uses: without optimisation it can take the record's
+        # address from a place that nothing was written to.
+        def read_register_record(record: LLVMValueRef, wanted: LLVMTypeRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate]:
+            kind: u32 = LLVMGetTypeKind(wanted)
+            is_word: bool = kind == LLVMTypeKindValue::POINTER or (kind == LLVMTypeKindValue::INTEGER and LLVMGetIntTypeWidth(wanted) <= 64)
+            return null if not is_word and kind != LLVMTypeKindValue::DOUBLE
+            registers: SavedRegisters = SavedRegisters{position: 0, step: 8, end: 48} if is_word else SavedRegisters{position: 4, step: 16, end: 176}
+            half: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+            word: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            address: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            position_place: LLVMValueRef = advanced_address(record, llvm_constant_integer(word, registers.position, 0), ctx, builder)
+            stack_place: LLVMValueRef = advanced_address(record, llvm_constant_integer(word, 8, 0), ctx, builder)
+            saved_place: LLVMValueRef = advanced_address(record, llvm_constant_integer(word, 16, 0), ctx, builder)
+            position: LLVMValueRef = LLVMBuildLoad2(builder, half, position_place, "va_arg.position")
+            on_stack: LLVMValueRef = LLVMBuildLoad2(builder, address, stack_place, "va_arg.stack")
+            saved: LLVMValueRef = LLVMBuildLoad2(builder, address, saved_place, "va_arg.saved")
+            in_register: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULT, position, llvm_constant_integer(half, registers.end, 0), "va_arg.in_register")
+            register_place: LLVMValueRef = advanced_address(saved, LLVMBuildZExt(builder, position, word, "va_arg.offset"), ctx, builder)
+            place: LLVMValueRef = LLVMBuildSelect(builder, in_register, register_place, on_stack, "va_arg.place")
+            next_position: LLVMValueRef = LLVMBuildAdd(builder, position, llvm_constant_integer(half, registers.step, 0), "va_arg.next")
+            next_on_stack: LLVMValueRef = advanced_address(on_stack, llvm_constant_integer(word, 8, 0), ctx, builder)
+            _ = LLVMBuildStore(builder, LLVMBuildSelect(builder, in_register, next_position, position, "va_arg.position.next"), position_place)
+            _ = LLVMBuildStore(builder, LLVMBuildSelect(builder, in_register, on_stack, next_on_stack, "va_arg.stack.next"), stack_place)
+            LLVMBuildLoad2(builder, wanted, place, "va_arg")
+
+        # `va_arg[T](storage)`: the next argument, or null where no form of reading is known. LLVM's
+        # instruction reads a list that is one pointer.
+        def read_variable_argument(storage: LLVMValueRef, wanted: LLVMTypeRef, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate]:
+            when variable_argument_list_form(structs):
+                CVariableArguments::ListForm.Pointer -> LLVMBuildVAArg(builder, storage, wanted, "va_arg")
+                CVariableArguments::ListForm.RegisterRecord -> read_register_record(storage, wanted, ctx, builder)
+                _ -> null
+
+        def names_variable_argument_list(type_expression: Expr) -> bool:
+            match type_expression:
+                Expr.Ident(name, _): name == "va_list"
+                Expr.Paren(inner, _): names_variable_argument_list(inner)
+                Expr.Unary(operator, operand, _): operator == TokenKind.Mutable and names_variable_argument_list(operand)
+                _: false
+
+        # Gives the local in SLOT, declared as TYPE_EXPRESSION with VALUE, its record.
+        def keep_variable_argument_record(type_expression: Expr, value: Expr, slot: LLVMValueRef, local_scope: mutable Scope&, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate]:
+            return if not names_variable_argument_list(type_expression)
+            words: u32 = CVariableArguments::record_words(variable_argument_list_form(structs))
+            return if words == 0
+            if is_zeroed_literal(value):
+                record: LLVMValueRef = build_entry_alloca_zeroed(builder, LLVMArrayType(LLVMInt64TypeInContext(ctx), words), "va_list.record")
+                _ = LLVMBuildStore(builder, record, slot)
+            local_scope.argument_list_slots.push(slot)
+
+        # The address of the record that the local PLACE holds, or null for any other place.
+        def variable_argument_record_address(place: Expr, local_scope: mutable Scope&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic]:
+            return null if local_scope.argument_list_slots.count == 0
+            if place is Expr.Paren(inner, _):
+                return variable_argument_record_address(inner, local_scope, ctx, builder)
+            if place is Expr.Ident(name, _):
+                if lookup_slot(local_scope, name) is slot:
+                    is_list: bool = any known in local_scope.argument_list_slots where known == slot
+                    return LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), slot, "va_list.record") if is_list
+            null
