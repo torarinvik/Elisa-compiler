@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Two calls that go on in one list: the read of the first result is refused where it is certainly
-# written over, and named by `-Wundeclared-change` where it may be.
+# written over, and named by a warning where it may be. `-Wno-continued-list` turns the warning off.
 #
 # Usage: test/parity/ownership_and_borrowing/view_access/continued_lists_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -22,10 +22,12 @@ marked loses >"$WORK/certain.txt"
 marked 'may lose' >"$WORK/possible.txt"
 "$STAGE1" -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted"
 named '' | diff "$WORK/certain.txt" - >&2 || fail "other reads are refused than marked"
-[ -z "$(named 'warning: ')" ] || fail "a read that may be right is named without the flag"
-"$STAGE1" -Wundeclared-change -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted with the flag"
-named '' | diff "$WORK/certain.txt" - >&2 || fail "the flag changes what is refused"
-named 'warning: ' | diff "$WORK/possible.txt" - >&2 || fail "the flag names other reads than marked"
+named 'warning: ' | diff "$WORK/possible.txt" - >&2 || fail "the warning names other reads than marked"
+"$STAGE1" -Wno-continued-list -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted with -Wno-continued-list"
+named '' | diff "$WORK/certain.txt" - >&2 || fail "-Wno-continued-list changes what is refused"
+[ -z "$(named 'warning: ')" ] || fail "-Wno-continued-list leaves a warning"
+"$STAGE1" -Werror=continued-list -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted with -Werror=continued-list"
+named '' | diff <(sort -n "$WORK/certain.txt" "$WORK/possible.txt") - >&2 || fail "-Werror=continued-list refuses other reads than marked"
 
 line_of() { grep -nF -m1 "$1" "$PROGRAMS/refused.elisa" | cut -d: -f1; }
 first="$(line_of 'first: darray[u8] = digits(prefix, 12)')"
@@ -36,6 +38,6 @@ for level in O0 O2; do
   "$STAGE1" "-$level" -emit exe -o "$WORK/program" "$PROGRAMS/accepted.elisa" >"$WORK/out.txt" 2>&1 || fail "accepted.elisa is refused at $level"
   "$WORK/program" || fail "accepted.elisa gives a wrong answer at $level: $?"
 done
-"$STAGE1" -Wundeclared-change -emit check "$PROGRAMS/accepted.elisa" >"$WORK/out.txt" 2>&1 || fail "accepted.elisa is refused with the flag"
+"$STAGE1" -Werror=continued-list -emit check "$PROGRAMS/accepted.elisa" >"$WORK/out.txt" 2>&1 || fail "accepted.elisa is refused with -Werror=continued-list"
 grep -q 'goes on in the list of' "$WORK/out.txt" && fail "a read is named that loses nothing"
 echo "continued lists smoke: OK"

@@ -34,7 +34,7 @@ change may be a call or a method that writes behind the list, as `prefix.push(1)
 The compiler refuses only what it is certain of: both calls and the read lie on one way through the
 function, and the called function puts something behind its list and hands that list back on every way
 through it. A branch, a loop, an earlier return or a parameter that holds several lists leaves it open.
-There `-Wundeclared-change` warns, and `-Werror=undeclared-change` refuses.
+There it warns. `-Werror=continued-list` refuses, and `-Wno-continued-list` says nothing.
 
 Nothing is said of these:
 
