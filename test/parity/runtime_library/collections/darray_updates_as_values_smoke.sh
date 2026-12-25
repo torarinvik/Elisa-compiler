@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The darray methods that update their receiver in place, used as values, and `push` of a whole
-# sequence, which adds each of its elements. Each program checks itself and exits with 0.
+# The darray methods that update their receiver in place, used as values, `push` of a whole sequence, which
+# adds each of its elements, and a spread in the list given to `extend`. Each program checks itself and exits with 0.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -13,7 +13,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-darray-updates-as-values.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-for program in darray_updates_as_values push_adds_each_element; do
+for program in darray_updates_as_values push_adds_each_element spread_in_extend; do
     for optimization in 0 2; do
         output="$WORK/$program-O$optimization"
         log="$output.log"
@@ -34,4 +34,4 @@ for program in darray_updates_as_values push_adds_each_element; do
     done
 done
 
-echo "darray updates as values smoke OK: in-place darray updates used as values update their receiver, and a pushed sequence adds each element, at O0/O2"
+echo "darray updates as values smoke OK: in-place darray updates used as values update their receiver, and a pushed sequence and a spread add each element, at O0/O2"

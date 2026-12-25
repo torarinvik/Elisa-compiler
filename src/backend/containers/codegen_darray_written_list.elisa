@@ -14,6 +14,52 @@ extend Backend:
             count_slot: LLVMValueRef
             fill_cursor: bool
 
+        # What one element of a written list gives, held in SLOT until all of them are complete: a value,
+        # or the sequence that a spread copies from.
+        struct WrittenPart:
+            slot: LLVMValueRef
+            value_type: ValueType
+            spreads: bool
+            position: Ast::Pos
+
+        # What the element `...values` of a written list copies from; null for a single value.
+        def spread_operand(element: Expr) -> Expr?:
+            match element:
+                Expr.Unary(TokenKind.Ellipsis, operand, _): operand
+                _: null
+
+        # The type of the sequence that a spread of OPERAND adds to a darray of ARRAY_TYPE, behind a
+        # reference. A comprehension or a written list is made as such a darray.
+        def spread_part_type(operand: Expr, array_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            given: ValueType = operand_value_type(operand, local_scope, fns, structs, generics)
+            sequence: ValueType = ref_target_of(given, structs) if given.kind == TypeKind.Ref else given
+            array_type if sequence.kind == TypeKind.Unmodeled or operand is Expr.Array(_, _) or operand is Expr.Comprehension(_, _, _, _, _, _) else sequence
+
+        # What each of ELEMENTS gives, evaluated in their order. Null when one declines.
+        def held_written_parts(elements: darray[Expr]&, array_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> darray[WrittenPart]? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for element in elements |parts: darray[WrittenPart] = [], local_scope, structs, generics| -> parts:
+                position: Ast::Pos = Ast::expr_pos(element)
+                operand: Expr? = spread_operand(element)
+                value: Expr = operand if operand is Expr else element
+                part_type: ValueType = spread_part_type(value, array_type, local_scope, fns, structs, generics) if operand != null else darray_element_of(array_type, structs)
+                _ = get (hold_in_local(value, part_type, ".held.value", position, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                slot: LLVMValueRef = get lookup_slot(local_scope, ".held.value") else return null
+                parts.push(WrittenPart{slot: slot, value_type: part_type, spreads: operand != null, position: position})
+
+        # Adds PARTS in their order to the darray of ARRAY_TYPE at the place TARGET. False when one declines.
+        def emit_parts_added(target: Expr, array_type: ValueType, parts: darray[WrittenPart]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for part in parts |local_scope, structs, generics|:
+                declare_local(local_scope, ".held.part", part.slot, part.value_type)
+                held: Expr = Expr.Ident(".held.part", part.position)
+                if part.spreads:
+                    status: EmitStatus = emit_darray_extend(target, array_type, held, part.position, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    return false if status != EmitStatus.Open
+                else:
+                    array_slot: LLVMValueRef = get (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false
+                    growth: Runtime = growth_runtime_for(target, local_scope, runtime, structs)
+                    return false if not (emit_darray_push(array_slot, array_type, held, local_scope, fns, structs, generics, &growth, m, ctx, builder) can Global{Read,Write})
+            true
+
         # Adds ELEMENTS, those of the list WRITTEN, to the darray of ARRAY_TYPE at the place TARGET. An
         # element that reads the darray sees it as it was, and one that fails leaves it so. False
         # when a part declines.
@@ -25,6 +71,11 @@ extend Backend:
             # The indices of TARGET come first, and its address after the elements, which may move it.
             place: Expr = target if not is_place_in_a_container(target) else (get (hold_place(target, written, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false)
             growth: Runtime = growth_runtime_for(place, local_scope, runtime, structs)
+            if any element in elements where spread_operand(element) != null:
+                parts: darray[WrittenPart] = get (held_written_parts(elements, array_type, local_scope, fns, structs, generics, &growth, m, ctx, builder) can Global{Read,Write}) else return false
+                added: bool = emit_parts_added(place, array_type, parts, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                scope_restore(local_scope, mark)
+                return added
             if elements.count == 1 and not is_place_in_a_container(target):
                 only_slot: LLVMValueRef = get (darray_address_of_expr(place, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false
                 return emit_darray_push(only_slot, array_type, elements[0], local_scope, fns, structs, generics, &growth, m, ctx, builder) can Global{Read,Write}

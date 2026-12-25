@@ -90,11 +90,16 @@ growth can move its storage.
 ```elisa
 known <- known.extend([first, second, third])
 known <- known.extend([value * 2 for value in values])
+known <- known.extend([first, ...values, last])
 ```
 
 The elements of a written list are evaluated from left to right before `known` changes. Room for
 all of them is checked, and made, once; then they are stored behind the last element. No list of
 their own is made, so this is cheaper than a `push` for each.
+
+A spread, `...values`, adds each element of a list, a view or a fixed-size array at its place among
+the others. With one in the list, all parts are still evaluated first, and room is made for each part
+as it is added.
 
 The elements of a comprehension are made at the end of `known` too, without a list of their own. Where
 it goes over a range or a list and leaves nothing out, room for all of them is made once. With a
