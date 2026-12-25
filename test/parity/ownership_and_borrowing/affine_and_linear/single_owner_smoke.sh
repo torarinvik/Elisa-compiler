@@ -139,8 +139,9 @@ module Other:
 def main() -> i64:
     Other::advanced() - 1'
 taken ordinary_namesake <<< "${modules/HELD_BODY/1}"
-printf '%s\n' "${modules/HELD_BODY/reached = Progress\{held: Bytes\{count: 1\}\}
-            1}" > "$work/linear_namesake.elisa"
+held_and_dropped='reached = Progress{held: Bytes{count: 1}}
+            1'
+printf '%s\n' "${modules/HELD_BODY/$held_and_dropped}" > "$work/linear_namesake.elisa"
 ! compiled linear_namesake || fail "linear_namesake is taken"
 grep -qF 'linear value "reached" must be consumed before scope exit' "$work/linear_namesake.log" || fail "linear_namesake: $(head -1 "$work/linear_namesake.log")"
 
