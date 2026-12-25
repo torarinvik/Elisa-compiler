@@ -256,6 +256,11 @@ if [[ "${1:-}" == "--seed" ]]; then
   source "$ROOT/scripts/elisac_stage1_seed.sh"
   export ELISA_STAGE1_SEED_BOOTSTRAP_BIN="$BOOTSTRAP_BIN"
   export ELISA_STAGE1_SEED_CLANG="$ELISA_CLANG_TOOL"
+  # The bootstrap compiler, the runtime's build and the caches' keys all read this variable.
+  ELISACORE_TARGET_CPU="$(elisa_product_processor)"
+  export ELISACORE_TARGET_CPU
+  ELISA_STAGE1_SEED_TARGET_PROCESSOR="$(seed_processor_name)"
+  export ELISA_STAGE1_SEED_TARGET_PROCESSOR
   # Identifying the bootstrap compiler reads only its provenance, so it runs beside the
   # write snapshot below.
   if [[ -z "${ELISA_STAGE1_SEED_BOOTSTRAP_KIND:-}" ]]; then

@@ -502,6 +502,15 @@ keeps its own compiler and runtime. The installer verifies the compiler against
 its receipt once; each compile then only checks that LLVM's release series is
 still the one the compiler was built with.
 
+A seed builds the compiler and its runtime object for a fixed processor, so that
+two machines build the same product and either runs it: `x86-64-v2` on x86-64
+Linux and `generic` on AArch64 Linux. On macOS and Windows it is still the
+machine's own. `ELISACORE_TARGET_CPU` names another one, and
+`ELISACORE_TARGET_CPU=native` is for a compiler that never leaves its machine.
+The provenance record holds the name as `target_processor`. On x86-64 Linux, a
+compiler started on a processor that lacks something it needs ends with a
+sentence that says what is missing.
+
 A seed publishes the compiler and its runtime object together, and only
 after both are built. While Stage0 compiles the compiler's sources, the seed
 prepares everything that needs none of Stage0's output. Stage0 keeps working

@@ -17,6 +17,56 @@ seed_build_llvm_bridge() {
   wait "$builder" && : >"$ELISA_SEED_LLVM_BRIDGE.built"
 }
 
+# The processor the product is built for, for its provenance: `native` with its name.
+seed_processor_name() {
+  local flag=-march name
+  [[ "$ELISACORE_TARGET_CPU" == native ]] || { printf '%s\n' "$ELISACORE_TARGET_CPU"; return; }
+  [[ "$ELISA_HOST_ARCH" == x86_64 ]] || flag=-mcpu
+  name="$("$ELISA_CLANG_TOOL" "$flag=native" -### -x c -c /dev/null 2>&1 | sed -n 's/.*"-target-cpu" "\([^"]*\)".*/\1/p' | head -1)" || name=""
+  printf '%s\n' "native${name:+ ($name)}"
+}
+
+# Prints what processor $1 must be able to do, in the words of __builtin_cpu_supports.
+seed_processor_features() {
+  local macros feature
+  if [[ "$1" == x86-64-v2 ]]; then
+    printf '%s\n' sse3 ssse3 sse4.1 sse4.2 popcnt
+    return
+  fi
+  macros="$("$ELISA_CLANG_TOOL" "-march=$1" -dM -E -x c /dev/null)" || return
+  for feature in sse3 ssse3 sse4.1 sse4.2 sse4a popcnt avx avx2 bmi bmi2 lzcnt fma f16c movbe adx avx512f avx512bw avx512cd avx512dq avx512vl amx-tile; do
+    if grep -q "^#define __$(printf %s "$feature" | tr 'a-z.-' 'A-Z__')__ " <<<"$macros"; then printf '%s\n' "$feature"; fi
+  done
+}
+
+# Prints C that ends a product built for processor $1 with a sentence on a machine that lacks
+# one of its abilities. Without it the product stops at some instruction, or goes on with a
+# wrong number: older processors run `lzcnt` as another instruction. This C is compiled for the
+# oldest processor of the architecture and runs before `main`, so it can say so anywhere.
+seed_write_processor_check() {
+  local processor="$1" features feature
+  [[ "$ELISA_HOST_OS-$ELISA_HOST_ARCH" == Linux-x86_64 ]] || return 0
+  features="$(seed_processor_features "$processor")" || {
+    echo "seed: clang does not know the processor \"$processor\" (ELISACORE_TARGET_CPU)" >&2
+    return 2
+  }
+  cat <<'EOF'
+#include <unistd.h>
+#define ELISA_NEEDS(FEATURE) \
+    if (!__builtin_cpu_supports(FEATURE)) { \
+        static const char text[] = "error: this compiler was built for the processor " ELISA_PROCESSOR ", and this machine's has no " FEATURE "; seed it with ELISACORE_TARGET_CPU=x86-64 to run on every x86-64 processor\n"; \
+        ssize_t written = write(2, text, sizeof text - 1); \
+        (void)written; \
+        _exit(2); \
+    }
+EOF
+  printf '#define ELISA_PROCESSOR "%s"\n' "$processor"
+  echo '__attribute__((constructor(101))) static void elisa_check_processor(void) {'
+  echo '    __builtin_cpu_init();'
+  for feature in $features; do printf '    ELISA_NEEDS("%s")\n' "$feature"; done
+  echo '}'
+}
+
 # Links object $1, the bootstrap runtime where one was requested, the LLVM bridge and the
 # profiler-hook fallbacks into the staged product.
 seed_link_product() {
