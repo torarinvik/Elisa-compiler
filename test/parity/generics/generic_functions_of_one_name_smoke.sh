@@ -18,7 +18,7 @@ fail() {
     [[ $# -lt 2 ]] || cat "$2" >&2
 }
 
-for path in generic_functions_of_one_name functions_beside_a_protocol functions_that_may_change fallible_calls/labels_and_written_types; do
+for path in generic_functions_of_one_name functions_beside_a_protocol functions_that_may_change fallible_calls/labels_and_written_types static_handlers/copied_for_a_handler; do
     name="$(basename "$path")"
     for level in -O0 -O2; do
         bash "$STAGE1" "$level" -emit exe -o "$WORK/$name" "$FIXTURES/$path.elisa" > "$WORK/build.log" 2>&1 || { fail "$name does not build at $level" "$WORK/build.log"; continue; }
@@ -44,5 +44,10 @@ refused() {
 }
 refused two_generic_functions_fit "9" "2 5"
 refused function_beside_an_implementation "16 19" "9 12"
+# A function that a static handler copies is judged once, by its own requirement.
+if bash "$STAGE1" -emit obj -o "$WORK/refused.o" "$FIXTURES/static_handlers/unmet_under_a_handler.elisa" > "$WORK/refused.log" 2>&1; then
+    fail "unmet_under_a_handler: a type without the interface was accepted"
+fi
+[[ "$(grep -c 'does not satisfy required interface fact "Kept"' "$WORK/refused.log")" == 1 ]] || fail "unmet_under_a_handler: not refused once for \"Kept\"" "$WORK/refused.log"
 [[ "${#failures[@]}" == 0 ]] || { printf 'generic functions of one name: %s failure(s):\n' "${#failures[@]}" >&2; printf '  %s\n' "${failures[@]}" >&2; exit 1; }
 echo "generic functions of one name smoke OK"
