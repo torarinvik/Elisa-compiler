@@ -1,0 +1,135 @@
+# Stage1 backend — who owns what a pattern takes from a value that nothing else holds: what a call
+# gave, or `move held`. The arm that runs owns all of it, whatever its pattern names, and what the
+# arm does not hand on ends with it. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The name of a value that the pattern of its arm leaves without one.
+        const UNNAMED_OWNER: sview = "__unnamed_owner"
+
+        # ARMS over SCRUTINEE as the owners of what they take. A place that keeps its value lends it.
+        def owning_match_arms(scrutinee: Expr, arms: darray[MatchArm]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[MatchArm] @source can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            written: darray[MatchArm] @source = [arm for arm in arms]
+            return written if not is_call_result(scrutinee)
+            matched: ValueType = matched_value_type(scrutinee, local_scope, fns, structs, generics)
+            return written if not dies_with_its_scope(matched, structs)
+            return [arm_that_owns(arm, matched, scrutinee, structs) for arm in arms] if matched.kind != TypeKind.Optional
+            owner_type: ValueType = optional_payload_of(matched, structs)
+            for arm in arms |structs, owning: darray[MatchArm] @source = [], null_is_taken: bool = false| -> owning:
+                # `_` stands for `null` as well, where there is nothing to own.
+                if not null_is_taken and arm.pattern is Pattern.Wildcard:
+                    owning.push(MatchArm{pattern: Pattern.Literal("null"), body: arm.body, guard: arm.guard, pos: arm.pos})
+                null_is_taken <- true if takes_null(arm)
+                owning.push(arm_that_owns(arm, owner_type, scrutinee, structs))
+
+        # Whether ARM takes every `null`.
+        def takes_null(arm: MatchArm) -> bool can[Abort.Panic]:
+            return false if arm_has_guard(arm.guard)
+            match arm.pattern:
+                Pattern.Literal(text): text == "null"
+                _: false
+
+        # ARM as the owner of the value of OWNER_TYPE that OPERAND has made for it.
+        def arm_that_owns(arm: MatchArm, owner_type: ValueType, operand: Expr, structs: mutable StructTable&) -> MatchArm can[Abort.Panic, Memory.Allocate]:
+            return arm if not is_call_result(operand) or not dies_with_its_scope(owner_type, structs)
+            position: Ast::Pos = Ast::pos_at_line(Ast::expr_pos(operand).line)
+            shaped: Pattern = struct_shaped_pattern(arm.pattern, structs)
+            match shaped:
+                Pattern.Binding(name) if name != "_":
+                    MatchArm{pattern: arm.pattern, body: body_that_owns(arm.body, name, owner_type, operand, position, structs), guard: arm.guard, pos: arm.pos}
+                Pattern.Wildcard | Pattern.Binding(_):
+                    MatchArm{pattern: Pattern.Binding(UNNAMED_OWNER), body: body_that_owns(arm.body, UNNAMED_OWNER, owner_type, operand, position, structs), guard: arm.guard, pos: arm.pos}
+                Pattern.As(name, inner) if inner.count == 1:
+                    MatchArm{pattern: arm.pattern, body: body_with_parts(arm.body, name, inner[0], owner_type, operand, position, structs), guard: arm.guard, pos: arm.pos}
+                Pattern.Struct(_, _):
+                    whole: Pattern = Pattern.As(UNNAMED_OWNER, [shaped])
+                    MatchArm{pattern: whole, body: body_with_parts(arm.body, UNNAMED_OWNER, shaped, owner_type, operand, position, structs), guard: arm.guard, pos: arm.pos}
+                _: arm
+
+        # BODY as the owner of the whole value, NAME, and of the parts of it that SHAPED names. A part
+        # that BODY uses leaves the whole, so that each has one owner.
+        def body_with_parts(body: darray[Stmt], name: sview @source, shaped: Pattern, owner_type: ValueType, operand: Expr, position: Ast::Pos, structs: mutable StructTable&) -> darray[Stmt] @source can[Abort.Panic, Memory.Allocate]:
+            return [statement for statement in body] if owns_already(body, name)
+            parted: mutable darray[Stmt] @source = named_parts_taken(shaped, Expr.Ident(name, position), owner_type, body, position, structs)
+            parted.extend(body)
+            body_that_owns(parted, name, owner_type, operand, position, structs)
+
+        # `memory = move whole.memory` for each owner in WHOLE that SHAPED gives a name BODY uses.
+        def named_parts_taken(shaped: Pattern, whole: Expr, whole_type: ValueType, body: darray[Stmt], position: Ast::Pos, structs: mutable StructTable&) -> darray[Stmt] @source can[Abort.Panic, Memory.Allocate]:
+            fields: darray[Pattern] = parts if struct_shaped_pattern(shaped, structs) is Pattern.Struct(_, parts) else []
+            for field in fields |structs, taken: darray[Stmt] @source = []| -> taken:
+                index: i64 = field_named_by(field, whole_type, structs)
+                continue if index < 0
+                part_type: ValueType = field_type_at(whole_type, index.usize(), structs)
+                label: sview @source = structs.records.field_names[structs.records.field_start[whole_type.bits.usize()] + index.usize()]
+                part: Expr = Expr.Field(whole, label, position)
+                inner: Pattern = pattern_of_field(field)
+                match inner:
+                    Pattern.Binding(name):
+                        is_owner: bool = field_owns_region(structs, whole_type.bits.usize(), label) or dies_with_its_scope(part_type, structs)
+                        taken.push(Stmt.Assign(Expr.Ident(name, position), TokenKind.Assign, Expr.Move(part, position), position)) if is_owner and submit_group_range_mentions_name(body, 0, body.count, name)
+                    _:
+                        taken.extend(named_parts_taken(inner, part, part_type, body, position, structs)) if part_type.kind == TypeKind.Struct
+
+        # BODY as the owner of what a pattern named NAME: the value of VALUE_TYPE that OPERAND has made
+        # for it. `kept = move kept` gives the body a local of its own, which ends with the body.
+        def body_that_owns(body: darray[Stmt], name: sview @source, value_type: ValueType, operand: Expr, position: Ast::Pos, structs: mutable StructTable&) -> darray[Stmt] @source can[Abort.Panic, Memory.Allocate]:
+            written: darray[Stmt] @source = [statement for statement in body]
+            return written if name == "_" or not is_call_result(operand) or not dies_with_its_scope(value_type, structs)
+            return written if only_gives(body, name) or owns_already(body, name)
+            place: Ast::Pos = Ast::pos_at_line(position.line)
+            taken: Expr = Expr.Move(Expr.Ident(name, place), place)
+            owning: mutable darray[Stmt] @source = [Stmt.Assign(Expr.Ident(name, place), TokenKind.Assign, taken, place)]
+            owning.extend(body)
+            owning
+
+        # Whether BODY does nothing but hand on what NAME holds: `kept: kept`, or `return kept` where
+        # the arm ends its function.
+        def only_gives(body: darray[Stmt], name: sview) -> bool can[Abort.Panic]:
+            return false if body.count != 1
+            match body[0]:
+                Stmt.Expr(value, _): is_named(value, name)
+                Stmt.Return(value, _):
+                    if value is returned: is_named(returned, name)
+                    else: false
+                _: false
+
+        # Whether BODY begins with `kept = move kept`.
+        def owns_already(body: darray[Stmt], name: sview) -> bool can[Abort.Panic]:
+            return false if body.count == 0
+            match body[0]:
+                Stmt.Assign(target, TokenKind.Assign, Expr.Move(value, _), _): is_named(target, name) and is_named(value, name)
+                _: false
+
+        def is_named(expression: Expr, name: sview) -> bool:
+            match expression:
+                Expr.Ident(written, _): written == name
+                _: false
+
+        # BODY as the owner of what CONDITION names in it: `kept` of `if made() is kept:`.
+        def body_that_owns_found(condition: Expr, body: darray[Stmt], local_scope: mutable Scope&, structs: mutable StructTable&) -> darray[Stmt] @source can[Abort.Panic, Memory.Allocate]:
+            match condition:
+                Expr.Paren(inner, _): body_that_owns_found(inner, body, local_scope, structs)
+                Expr.Binary(left, TokenKind.And, right, _):
+                    body_that_owns_found(left, body_that_owns_found(right, body, local_scope, structs), local_scope, structs)
+                Expr.Binary(operand, TokenKind.Is, Expr.Ident(name, _), position):
+                    body_that_owns(body, name, lookup_type(local_scope, name), operand, position, structs)
+                _: [statement for statement in body]
+
+        # VALUE, chosen where CONDITION holds, as the owner of what CONDITION names in it: `kept` of
+        # `kept.rows[0] if made() is kept else 0`.
+        def value_that_owns_found(condition: Expr, value: Expr, position: Ast::Pos, local_scope: mutable Scope&, structs: mutable StructTable&) -> Expr can[Abort.Panic, Memory.Allocate]:
+            chosen: darray[Stmt] = [Stmt.Expr(value, position)]
+            owning: darray[Stmt] @source = body_that_owns_found(condition, chosen, local_scope, structs)
+            return value if owning.count == 1
+            # A `raise` is a statement and gives no value.
+            return Expr.Block(owning, Expr.Absent, [], position) if value_arm_is_keyword_exit(value)
+            taken: darray[Stmt] @source = [statement for statement in owning[0:owning.count - 1]]
+            Expr.Block(taken, value, [], position)
+
+        # Whether OPERAND hands a value over that nothing else holds: what a call gave, or `move held`.
+        def is_call_result(operand: Expr) -> bool:
+            match operand:
+                Expr.Call(_, _, _, _) | Expr.Move(_, _): true
+                Expr.Paren(inner, _): is_call_result(inner)
+                _: false

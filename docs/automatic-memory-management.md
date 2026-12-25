@@ -99,6 +99,11 @@ A dictionary, a view, and an enum that holds memory have no copy
 values in the caller's region: they are right, and they stay until that region
 ends. `raised_payload_smoke.sh` runs both kinds and measures the memory.
 
+A text (`sview`), a view or a reference that is itself a value of the error may
+only point at what outlives the function: a literal, a global or an argument.
+The compiler refuses one that points into a value of the function. The error
+then needs a `darray`, such as `darray[u8]` for a text, which is copied.
+
 ## Module globals: generational re-homing
 
 A function with no caller-threaded arena allocates in a scratch arena that is

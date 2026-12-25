@@ -16,11 +16,21 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "raised payload smoke FAIL: $*" >&2; exit 1; }
 
 for level in 0 2; do
-  for program in values_run memory_run; do
+  for program in values_run memory_run texts_run; do
     "$ELISAC" "-O$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1 ||
       fail "$program.elisa at -O$level refused: $(grep -v 'warning:' "$work/out.txt" | head -3 || true)"
     cc $ELISA_LINK_EXE_FLAGS "$work/$program.o" "$RUNTIME" -o "$work/$program"
     "$work/$program" || fail "$program.elisa at -O$level: case $? in its main is wrong"
   done
 done
-echo "raised payload smoke OK: values and memory at -O0 and -O2"
+
+# `raise` does not copy what a text or a view points at, so one of a value that ends with the function
+# is refused.
+for program in "$FIXTURES"/refused/*.elisa; do
+  name="$(basename "$program" .elisa)"
+  "$ELISAC" -emit obj -o "$work/refused.o" "$program" > "$work/out.txt" 2>&1 &&
+    fail "refused/$name.elisa was accepted"
+  grep -Fq 'raise a `darray`, such as `darray[u8]` for a text, or a literal' "$work/out.txt" ||
+    fail "refused/$name.elisa was refused for another reason: $(grep -v 'warning:' "$work/out.txt" | head -3 || true)"
+done
+echo "raised payload smoke OK: values and memory at -O0 and -O2, texts of ended values refused"

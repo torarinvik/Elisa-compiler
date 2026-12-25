@@ -40,6 +40,9 @@ def larger() -> i64:
 A method call reaches a public function of another module only where the caller's module imports
 it, as a bare call does (see [imports.md](imports.md)).
 
+An operation belongs to its effect: `Clock.doubled(3)` and `Clock[i64].doubled(3)` perform the
+operation of the effect `Clock`, whatever functions are called `doubled`.
+
 ## A public declaration shows no private type
 
 What a module offers must be usable with what it offers. A public function may not have a type

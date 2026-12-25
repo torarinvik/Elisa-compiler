@@ -1,0 +1,58 @@
+# Stage1 backend — optionals that hold an owner: a value that is destroyed, or gives its regions
+# back, where its scope ends. Such an optional does the same with what it holds, as a local and as
+# the field of a struct. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The local that holds the owner of an optional while it is destroyed.
+        const PRESENT_OWNER: sview = "__present_owner"
+
+        # A struct with a field that may hold an owner: `kept: Kept?`, or a struct with such a field.
+        def holds_optional_owner(value: ValueType, structs: StructTable&, depth: usize = 0) -> bool can[Abort.Panic]:
+            return false if value.kind != TypeKind.Struct or value.bits.usize() >= structs.records.names.count or depth > 64
+            index: usize = value.bits.usize()
+            return false if type_has_drop_hook(structs, structs.records.names[index])
+            start: usize = structs.records.field_start[index]
+            count: usize = structs.records.field_count[index]
+            any field in structs.records.field_types[start..<start + count] where (field.kind == TypeKind.Optional and dies_with_its_scope(field, structs, depth + 1)) or holds_optional_owner(field, structs, depth + 1)
+
+        # Free what the field VALUE of the optional type VALUE_TYPE holds, if it holds anything.
+        def emit_optional_field_drop(value: LLVMValueRef, value_type: ValueType, structs: StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            held_type: ValueType = optional_payload_of(value_type, structs)
+            return if held_type.kind != TypeKind.Struct
+            after: LLVMBasicBlockRef = enter_where_present(LLVMBuildExtractValue(builder, value, 0, "holder.optional.present"), ctx, builder)
+            held: LLVMValueRef = LLVMBuildExtractValue(builder, value, 1, "holder.optional.value")
+            if aggregate_owns_region(held_type, structs) or holds_optional_owner(held_type, structs):
+                emit_region_holder_drop(held, held_type, structs, runtime, ctx, builder) can Global{Read,Write}
+            else:
+                emit_owned_aggregate_drop(held, held_type, structs, ctx, builder)
+            _ = LLVMBuildBr(builder, after)
+            LLVMPositionBuilderAtEnd(builder, after)
+
+        # Goes on in a block of its own where PRESENT holds. The answer is the block after it.
+        def enter_where_present(present: LLVMValueRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMBasicBlockRef:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            there: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "optional.owner.there")
+            after: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "optional.owner.after")
+            _ = LLVMBuildCondBr(builder, present, there, after)
+            LLVMPositionBuilderAtEnd(builder, there)
+            after
+
+        # `__drop__(HELD)` for an optional: what it holds is destroyed as a local of its type would be.
+        def emit_optional_drop(held: Expr, held_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if (emit_expression(held, held_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is value:
+                owner_type: ValueType = optional_payload_of(held_type, structs)
+                after: LLVMBasicBlockRef = enter_where_present(optional_tag_of(value, held_type, structs, ctx, builder), ctx, builder)
+                slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(owner_type, structs, ctx), "optional.owner")
+                _ = LLVMBuildStore(builder, optional_payload_value_of(value, held_type, structs, ctx, builder), slot)
+                before: usize = scope_mark(local_scope)
+                declare_local(local_scope, PRESENT_OWNER, slot, owner_type)
+                position: Ast::Pos = Ast::expr_pos(held)
+                arguments: darray[Expr] = [Expr.Move(Expr.Ident(PRESENT_OWNER, position), position)]
+                destroyed: LLVMValueRef? = emit_call(Expr.Ident("__drop__", position), arguments, [], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                scope_restore(local_scope, before)
+                return null if destroyed is null
+                _ = LLVMBuildBr(builder, after)
+                LLVMPositionBuilderAtEnd(builder, after)
+                return value
+            null
