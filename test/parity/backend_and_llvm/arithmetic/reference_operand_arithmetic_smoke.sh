@@ -34,4 +34,12 @@ for function in byte_difference byte_sum optional_difference holder_difference; 
         exit 1
     fi
 done
+# The place beside a byte is a byte or an address, and never the value of another type.
+for wanted in bool i64 f64; do
+    printf 'def beside(base: u8&) -> %s:\n    can Unsafe.PointerArithmetic:\n        held: %s = base + 1\n        return held\n\ndef main() -> i32:\n    0\n' "$wanted" "$wanted" > "$WORK/wanted.elisa"
+    if "$STAGE1" -emit obj -O0 -o "$WORK/wanted.o" "$WORK/wanted.elisa" > "$WORK/wanted.said" 2>&1; then
+        echo "the address beside a byte was taken for a $wanted" >&2
+        exit 1
+    fi
+done
 echo 'reference operand arithmetic smoke OK: reference pairs and their ordering, mixed operands, optional and field references at O0/O2'
