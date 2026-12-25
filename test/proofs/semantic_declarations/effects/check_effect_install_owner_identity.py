@@ -85,7 +85,9 @@ if "effect_install_capture_ids[index] == install_id" not in captures:
 for caller in (specialization, deferred):
     if "effect_install_parent(current)" not in caller:
         raise SystemExit("all install-chain walks must follow the ID-indexed parent relation")
-if "effect_clone_install_ids[clone_index] != parser.effect_active_install" not in specialization or \
+if "latest: u32 = parser.latest_effect_clone(parser.effect_active_install)" not in specialization or \
+        "parser.effect_rows.earlier_clones <- parser.effect_rows.earlier_clones.push(latest)" not in specialization or \
+        "parser.effect_rows.installation_clones.put(parser.effect_active_install, parser.effect_clone_names.count.u32())" not in specialization or \
         "parser.effect_clone_install_ids <- parser.effect_clone_install_ids.push(parser.effect_active_install)" not in specialization:
     raise SystemExit("clone selection and registration must retain the install identity")
 
