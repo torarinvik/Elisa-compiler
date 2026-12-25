@@ -45,8 +45,9 @@ for source in "$FIXTURES"/moved/*.elisa; do
     fail "refused/$name: refused for another reason: $(errors | head -1)"
   fi
 done
-check_ended lent/threaded
-check_ended lent/result_of_an_arm
+for source in "$FIXTURES"/lent/*.elisa; do
+  check_ended "lent/$(basename "$source" .elisa)"
+done
 
 [[ "$programs" -gt 0 ]] || fail "no programs in $FIXTURES"
 [[ "$failures" -eq 0 ]] || { echo "given owner smoke: $failures failure(s)" >&2; exit 1; }
