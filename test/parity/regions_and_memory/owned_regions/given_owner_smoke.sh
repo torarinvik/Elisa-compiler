@@ -5,6 +5,7 @@
 # once: test/parity/region_ledger.sh counts them and overwrites each one that is given back. The
 # program of the same name in test/fixtures/owners_given_on/refused leaves `move` out, and is an
 # error that says to write it. A `lmut` parameter gives the owner back, and needs no `move`.
+# Neither does the result of an arm that a pattern took out of a call.
 #
 # Usage: test/parity/regions_and_memory/owned_regions/given_owner_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -44,8 +45,9 @@ for source in "$FIXTURES"/moved/*.elisa; do
     fail "refused/$name: refused for another reason: $(errors | head -1)"
   fi
 done
-check_ended lent/threaded
-check_ended lent/every_borrowing_parameter
+for source in "$FIXTURES"/lent/*.elisa; do
+  check_ended "lent/$(basename "$source" .elisa)"
+done
 
 [[ "$programs" -gt 0 ]] || fail "no programs in $FIXTURES"
 [[ "$failures" -eq 0 ]] || { echo "given owner smoke: $failures failure(s)" >&2; exit 1; }
