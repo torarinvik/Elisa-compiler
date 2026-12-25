@@ -48,12 +48,25 @@ take, and a second one lists how the functions of that name are declared.
 
 ## Texts that fit several parameters
 
-A text written in the call, `size("abcd")`, fits a `cstr`, a `u8&`, a `view[u8]` and a `sview`.
+A text written in the call, `size("abcd")`, fits a `sview`, a `view[u8]`, a `cstr` and a `u8&`.
 Where several functions take one of these, the call goes to the first of them in that order, and
-never to a function that takes a number or a truth value instead.
+never to a function that takes a number or a truth value instead. A `sview` and a view know how
+long the text is, while a `cstr` and an address end at the first zero byte:
 
-Elisa-core differs in two cases, without a message in either compiler. Beside a `u8&` it does not
-choose the `cstr`, and of a `cstr` and a `sview` it takes the function declared first.
+```elisa
+def size(text: sview) -> i64: text.len.i64()
+
+def size(text: cstr) -> i64: 0
+
+def main() -> i64:
+    size("ab\0cd")      # size(sview): 5, with the zero byte
+```
+
+A variable goes to the function for its own type: one of the type `cstr` to `size(cstr)`.
+
+This differs from the bootstrap compiler, Elisa-core, on purpose, and neither compiler gives a
+message. Elisa-core takes a `u8&` or a `view[u8]` before a `cstr` or a `sview`, and of two that are
+left the function that is declared first.
 
 A name for such a text, as in `text = "abcd"` or `for text in ["abcd"]:`, is a `static u8&`. It fits
 only a parameter for an address. A call for which no function has one is refused:
@@ -87,6 +100,9 @@ def main() -> i64:
     count: u32 = 4
     return taken[bool](&flag, count) + taken(&flag, count)    # 2 + 2
 ```
+
+A call that writes the types always runs a generic function, never a plain one of the same name.
+The same holds for a function that can fail, wherever its `try` or `catch` stands.
 
 Where several take the arguments, the first of these in which they differ decides:
 

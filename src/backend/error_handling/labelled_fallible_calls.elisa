@@ -3,6 +3,60 @@
 # parameters before any of them sees the call. Part of `module Backend` (see codegen.elisa).
 extend Backend:
     private:
+        # A call whose labels decided which function it runs: the plain function ROW, or the template
+        # SLOT where ROW is -1. FIRST and LAST are the places of its first and its last argument in
+        # the order of the parameters. Without the labels another function may take them as well.
+        struct CalleeOfLabels:
+            first: Ast::Pos
+            last: Ast::Pos
+            row: i64
+            slot: i64
+
+        def argument_ends(arguments: darray[Expr]&) -> (first: Ast::Pos, last: Ast::Pos) can[Abort.Panic]:
+            none: Ast::Pos = Ast::pos_at_line(0)
+            for argument in arguments |ends: mutable (first: Ast::Pos, last: Ast::Pos) = (none, none), found: mutable bool = false| -> ends:
+                continue if argument is Expr.Invalid
+                place: Ast::Pos = Ast::expr_pos(argument)
+                ends <- (ends.first if found else place, place)
+                found <- true
+
+        def same_place(first: Ast::Pos, second: Ast::Pos) -> bool:
+            first.line == second.line and first.offset == second.offset
+
+        # The index of the function NAME that the labels of the call with ARGUMENTS decided on, or -1.
+        def decided_by_labels(name: sview, arguments: darray[Expr]&, fns: FnTable&, generics: GenericTable&) -> i64 can[Abort.Panic]:
+            return -1 if generics.callees_of_labels.count == 0
+            ends: (first: Ast::Pos, last: Ast::Pos) = argument_ends(arguments)
+            for index in 0..<generics.callees_of_labels.count |decided: mutable i64 = -1| -> decided:
+                callee: CalleeOfLabels = generics.callees_of_labels[index]
+                continue if not same_place(callee.first, ends.first) or not same_place(callee.last, ends.last)
+                decided <- index.i64() if (fns.names[callee.row.usize()] if callee.row >= 0 else generics.names[callee.slot.usize()]) == name
+
+        # ARGUMENTS in the order of the parameters of the plain function ROW, or of the template SLOT
+        # when ROW is -1, which their labels decided on. Every later question about the call gets
+        # this function. Empty when they do not fit its parameters.
+        def arguments_for_decided(row: i64, slot: i64, name: sview, arguments: darray[Expr]&, argument_names: darray[sview @source]&, fns: FnTable&, generics: mutable GenericTable&) -> darray[Expr] @source can[Abort.Panic, Memory.Allocate]:
+            parameter_names: darray[sview] = called_parameter_names(row, slot, fns, generics)
+            ordered: darray[Expr] @source = arguments_in_parameter_order(arguments, argument_names, parameter_names)
+            return ordered if ordered.count == 0
+            ends: (first: Ast::Pos, last: Ast::Pos) = argument_ends(ordered)
+            decided: CalleeOfLabels = CalleeOfLabels{first: ends.first, last: ends.last, row: row, slot: -1 if row >= 0 else slot}
+            # A generic function's body is emitted once for each type, and its calls may reach others.
+            known: i64 = decided_by_labels(name, ordered, fns, generics)
+            if known >= 0:
+                generics.callees_of_labels[known.usize()] <- decided
+            else:
+                generics.callees_of_labels.push(decided)
+            ordered
+
+        # Which function NAME of the module OWNER the labelled call runs, chosen as for a call that
+        # cannot fail. Both are -1 where the labels and types do not settle it.
+        def callee_by_labels(owner: sview, name: sview, type_arguments: darray[ValueType]&, arguments: darray[Expr]&, argument_names: darray[sview]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> (row: i64, slot: i64) can[Abort.Panic, Memory.Allocate]:
+            first_slot: i64 = generic_index_of_owner(generics, owner, name)
+            is_plain: bool = type_arguments.count == 0 and function_index_of(fns, owner, name) >= 0 and (first_slot < 0 or not template_runs(first_slot, name, arguments, argument_names, local_scope, fns, structs, generics))
+            return (overload_index_for_call_args(fns, owner, name, arguments, argument_names, local_scope, structs, generics), -1) if is_plain
+            (-1, template_slot_for_call(first_slot, name, type_arguments, arguments, argument_names, local_scope, fns, structs, generics))
+
         # The labelled call of a bare or qualified fallible CALLEE with its arguments in parameter
         # order and no labels. Null when it has no labels, reaches no fallible function or keeps
         # its labels. Expr.Invalid, which every emitter declines, when a lowering would take the
@@ -15,10 +69,16 @@ extend Backend:
                     owner_hint: sview = try_callee_owner_with_generics(callee, fns, structs, generics)
                     owner: sview = error_callee_owner(fns, generics, structs, name, owner_hint)
                     no_names: darray[sview @source] @source = []
+                    type_arguments: darray[ValueType] = try_callee_type_arguments(callee, fns, structs, generics) can Unsafe.PointerCast
+                    decided: (row: i64, slot: i64) = callee_by_labels(owner, name, type_arguments, arguments, argument_names, local_scope, fns, structs, generics)
+                    if error_row_is_error(fns, decided.row) or (decided.slot >= 0 and generics.is_error[decided.slot.usize()]):
+                        ordered: darray[Expr] @source = arguments_for_decided(decided.row, decided.slot, name, arguments, argument_names, fns, generics)
+                        return null if ordered.count != 0 and keeps_its_labels(ordered, decided.row, guarded)
+                        return Expr.Call(callee, ordered, no_names, position) if ordered.count != 0
                     row: mutable i64 = first_function_named(fns, name)
                     while row >= 0 |row, local_scope, structs, generics|:
                         if fns.owners[row.usize()] == owner and fns.is_error[row.usize()]:
-                            ordered: darray[Expr] @source = fallible_arguments_in_parameter_order(row, -1, name, owner_hint, arguments, argument_names, local_scope, fns, structs, generics)
+                            ordered: darray[Expr] @source = fallible_arguments_in_parameter_order(row, -1, name, owner_hint, type_arguments, arguments, argument_names, local_scope, fns, structs, generics)
                             if ordered.count != 0:
                                 return null if keeps_its_labels(ordered, row, guarded)
                                 return Expr.Call(callee, ordered, no_names, position)
@@ -26,10 +86,10 @@ extend Backend:
                     slot: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, name)
                     while slot >= 0 |slot, local_scope, structs, generics|:
                         if generics.is_error[slot.usize()]:
-                            ordered: darray[Expr] @source = fallible_arguments_in_parameter_order(-1, slot, name, owner_hint, arguments, argument_names, local_scope, fns, structs, generics)
+                            ordered: darray[Expr] @source = fallible_arguments_in_parameter_order(-1, slot, name, owner_hint, type_arguments, arguments, argument_names, local_scope, fns, structs, generics)
                             return Expr.Call(callee, ordered, no_names, position) if ordered.count != 0
                         slot <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, slot)
-                    return Expr.Invalid if guarded and error_callee_is(fns, structs, generics, local_scope, name, arguments, owner_hint)
+                    return Expr.Invalid if guarded and error_callee_is(fns, structs, generics, local_scope, name, arguments, owner_hint, type_arguments)
                 _:
                     pass
             null
@@ -42,11 +102,11 @@ extend Backend:
         # ARGUMENTS as a call by position passes them to the fallible plain function ROW, or to
         # the template SLOT when ROW is -1. Empty when they do not fit its parameters, or when
         # that call would reach another declaration.
-        def fallible_arguments_in_parameter_order(row: i64, slot: i64, name: sview, owner_hint: sview, arguments: darray[Expr]&, argument_names: darray[sview @source]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[Expr] @source can[Abort.Panic, Memory.Allocate]:
+        def fallible_arguments_in_parameter_order(row: i64, slot: i64, name: sview, owner_hint: sview, type_arguments: darray[ValueType], arguments: darray[Expr]&, argument_names: darray[sview @source]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[Expr] @source can[Abort.Panic, Memory.Allocate]:
             parameter_names: darray[sview] = called_parameter_names(row, slot, fns, generics)
             ordered: darray[Expr] @source = arguments_in_parameter_order(arguments, argument_names, parameter_names)
-            direct_row: i64 = error_callee_row(fns, structs, generics, local_scope, name, ordered, owner_hint)
-            direct_slot: i64 = -1 if error_row_is_error(fns, direct_row) else error_callee_generic_index(name, ordered, local_scope, fns, structs, generics, owner_hint)
+            direct_row: i64 = error_callee_row(fns, structs, generics, local_scope, name, ordered, owner_hint, type_arguments)
+            direct_slot: i64 = -1 if error_row_is_error(fns, direct_row) else error_callee_generic_index(name, ordered, local_scope, fns, structs, generics, owner_hint, type_arguments)
             nothing: darray[Expr] @source = []
             ordered if direct_slot == slot and (direct_row == row or row < 0) else nothing
 

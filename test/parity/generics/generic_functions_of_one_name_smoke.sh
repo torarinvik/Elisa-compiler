@@ -16,9 +16,10 @@ fail() {
     exit 1
 }
 
-for name in generic_functions_of_one_name functions_beside_a_protocol functions_that_may_change; do
+for path in generic_functions_of_one_name functions_beside_a_protocol functions_that_may_change fallible_calls/labels_and_written_types; do
+    name="$(basename "$path")"
     for level in -O0 -O2; do
-        bash "$STAGE1" "$level" -emit exe -o "$WORK/$name" "$FIXTURES/$name.elisa" > "$WORK/build.log" 2>&1 || fail "$name does not build at $level" "$WORK/build.log"
+        bash "$STAGE1" "$level" -emit exe -o "$WORK/$name" "$FIXTURES/$path.elisa" > "$WORK/build.log" 2>&1 || fail "$name does not build at $level" "$WORK/build.log"
         status=0
         "$WORK/$name" || status=$?
         [[ "$status" == 0 ]] || fail "$status calls of $name run the wrong function at $level"

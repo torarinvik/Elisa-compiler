@@ -53,6 +53,7 @@ expect_exit method_call_import_same_name 16
 # imports.md, "Method calls"): its method call reaches the top level's plain one, which adds 100.
 expect_exit method_call_own_module_first 2 "$SOURCES" 101
 expect_exit caught_import_same_name 34 "$ROOT/test/repro/modules_and_visibility/imports_and_aliases"
+expect_exit private_generic_namesake 34
 
 # Both compilers refuse PROGRAM, and what each prints matches PATTERN.
 expect_refusal() {
@@ -75,6 +76,7 @@ expect_refusal ambiguous_generic_call_import '\.elisa:17:.*ambiguous reference "
 expect_refusal ambiguous_method_call_import '\.elisa:17:.*UFCS call "visit" .*is ambiguous'
 # Stage1 finds this one only when it lowers the call, and names the call and both functions.
 expect_refusal ambiguous_generic_method_import 'UFCS call "pick" .*is ambiguous|\.elisa:18:.*two functions of this name take these arguments equally well'
+expect_refusal ambiguous_method_call_of_a_text '\.elisa:17:.*UFCS call "length" .*is ambiguous|\.elisa:17:.*two functions of this name take these arguments equally well'
 
 expect_refusal caught_import_missing_variant '\.elisa:23:.*non-exhaustive catch over Problem; missing Problem\.Even' "$ROOT/test/repro/modules_and_visibility/imports_and_aliases"
 
