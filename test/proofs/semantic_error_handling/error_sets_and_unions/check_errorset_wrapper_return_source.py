@@ -73,7 +73,7 @@ if "candidate_path: mutable sview @source" not in captured_family:
 import_scope = function_source(EWR, "ewr_imported_callable_scope")
 wildcard_lookup = import_scope.find('binding.name == "__binding_wildcard_import"')
 wildcard_return = import_scope.find("return (true, scope_length) if visible")
-selective_lookup = import_scope.find("callable_program_selective_import_row(annotations, name, candidate_module, caller_module)")
+selective_lookup = import_scope.find("callable_program_selective_import_row(annotations, name, candidate_module, caller_module, table)")
 if min(wildcard_lookup, wildcard_return, selective_lookup) < 0 or not (
     wildcard_lookup < wildcard_return < selective_lookup
 ):
@@ -87,7 +87,7 @@ if not all(fragment in import_projection for fragment in (
         'annotation.owner in {"__from_member", "__from_src"',
 )) or "table.ewr_import_rows <- ewr_import_scope_rows(lookup_annotations)" not in wrapper_check:
     raise SystemExit("EWR import projection must retain all callable scope rows from active annotations")
-if "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, caller_module)" not in callable_lookup:
+if "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, caller_module, table)" not in callable_lookup:
     raise SystemExit("EWR infallible callable selection must use the Core-compatible import scope resolver")
 function_arm = callable_lookup.find("Decl.Func(function_name")
 extern_arm = callable_lookup.find("Decl.Extern(extern_name")
@@ -107,8 +107,10 @@ if min(function_arm, extern_arm, function_visibility_guard, extern_visibility_gu
 
 callable_visibility = function_source(EWR, "ewr_callable_name_visible")
 if not all(fragment in callable_visibility for fragment in (
-        "try_error_alias_module_visible(annotations, candidate_module, caller_module)",
-        'annotation.name != name or annotation.module != candidate_module',
+        "try_error_alias_module_visible(annotations, candidate_module, caller_module, table)",
+        "row: mutable u32 = first_annotation_named(table, annotations, name)",
+        "row <- next_annotation_named(table, annotations, name, row)",
+        "continue if annotation.module != candidate_module",
         '(annotation.owner != "__section_private" and annotation.owner != "__section_public")',
         "marker_position_known: bool = annotation.pos.end_offset > annotation.pos.offset",
         "annotation.pos.offset == declaration_offset",
@@ -168,7 +170,7 @@ binding_scope = function_source(EWR, "ewr_callable_binding_in_scope")
 if not all(fragment in binding_scope for fragment in (
         "Decl.Func(function_name",
         "Decl.Extern(extern_name",
-        "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, caller_module)",
+        "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, caller_module, table)",
         "ewr_callable_binding_consider(binding, candidate_scope_length)",
         "not ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset, table)")):
     raise SystemExit("EWR ordinary binding scan must preserve Core's visible Func/Extern name precedence")
@@ -291,7 +293,7 @@ if not all(fragment in infallible_scope for fragment in (
         "if call_arity_known and not receiver_rank_active else true",
         "ewr_function_call_arguments_resolvable(parameters, decorators, call_arguments, call_argument_names, has_argument_forward",
         "ewr_extern_call_arguments_resolvable(arity, call_arguments, call_argument_names, has_argument_forward",
-        "ewr_function_arguments_match(parameters, call_arguments, call_argument_names, line.line, line.offset, current_module, annotations, caller_parameters, caller_local_names) if call_arity_known and receiver_rank_active else (false, true, 0.usize())",
+        "ewr_function_arguments_match(parameters, call_arguments, call_argument_names, line.line, line.offset, current_module, annotations, caller_parameters, caller_local_names, table) if call_arity_known and receiver_rank_active else (false, true, 0.usize())",
         "candidate_type_viable: bool = argument_match.viable if receiver_rank_active else true",
         "receiver_rank_active and argument_match.specificity > specificity",
         "not receiver_rank_active and (candidate_scope_length > scope_length")):
@@ -344,7 +346,7 @@ for helper, recursive_call in canonical_module_walkers.items():
 fallible_selection = function_source(EWR, "ewr_callable_family")
 if not all(fragment in fallible_selection for fragment in (
         "ewr_receiver_rank_gate(all_declarations, name, qualifier, caller_module",
-        "ewr_declaration_call_match(all_declarations, annotation.line, annotation.offset, candidate_module, call_arguments, call_argument_names, extern_params, annotations, caller_parameters, caller_local_names) if call_arity_known and receiver_rank_active else (false, true, 0.usize())",
+        "ewr_declaration_call_match(all_declarations, annotation.line, annotation.offset, candidate_module, call_arguments, call_argument_names, extern_params, annotations, caller_parameters, caller_local_names, table) if call_arity_known and receiver_rank_active else (false, true, 0.usize())",
         "candidate_type_viable: bool = candidate_match.viable if receiver_rank_active else true",
         "call_argument_names, has_argument_forward, annotations, table)",
         "return ewr_empty_family_ref() if not receiver_type.known",

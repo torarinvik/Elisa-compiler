@@ -199,7 +199,7 @@ def check_try_callable_resolution(
         raise SystemExit("Try receiver ranking must resolve named actual types in the call-site module, including nested type shapes")
     type_visibility = compact_inline(function_section(source_text, "try_overload_type_declaration_visible"))
     if not all(fragment in type_visibility for fragment in (
-            "try_error_alias_module_visible(annotations, declaration_module, lexical_module)",
+            "try_error_alias_module_visible(annotations, declaration_module, lexical_module, table)",
             "type_symbol_is_alias",
             "try_noncall_type_alias_declaration_is_static_inactive(file, annotations, name, declaration_module, declaration_line, declaration_offset, table)",
             "try_overload_nominal_type_declaration_is_static_inactive(file, annotations, name, declaration_module, declaration_line, declaration_offset, table)",

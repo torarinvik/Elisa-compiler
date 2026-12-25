@@ -279,11 +279,11 @@ def pma_within_module(current_module: sview, owner: sview) -> bool:
     if not all(fragment in public_imported_value for fragment in (
             "symbol.kind==SymbolKind.Module",
             "pma_module_owns(table,symbol.module_owner,member)",
-            "pma_unqualified_candidate_module_visible(index,annotations,current_module,symbol.module_owner,member)",
+            "pma_unqualified_candidate_module_visible(index,annotations,current_module,symbol.module_owner,member,table)",
             "pma_symbol_has_private_marker(index,symbol)ifsymbol.kind==SymbolKind.Funcelsepma_is_private(index,symbol.module_owner,member)")) or "pma_has_public_imported_value(table,private_index,annotations,current_module,member,owner)" not in bare_owner_lookup:
         raise SystemExit("a visible public import must keep a same-name private wildcard member from blocking it")
-    if "pma_public_imported_module_member_visible(index,annotations,current_module,owner,member)" not in imported_member_visibility or not all(fragment in candidate_module_visibility for fragment in (
-            "pma_imported_module_member_visible(index,annotations,current_module,candidate_module,member)",
+    if "pma_public_imported_module_member_visible(index,annotations,current_module,owner,member,table)" not in imported_member_visibility or not all(fragment in candidate_module_visibility for fragment in (
+            "pma_imported_module_member_visible(index,annotations,current_module,candidate_module,member,table)",
             "pma_private_module_component(index,current_module,candidate_module).end==0")) or \
             "return(segment_start,segment_end)ifpma_is_private(index,owner,segment)andnotpma_within_module(current_module,owner)" not in private_module_component:
         raise SystemExit("public import alternatives must be visible in scope and outside every private module path")

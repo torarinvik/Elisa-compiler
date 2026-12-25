@@ -70,7 +70,8 @@ def check_private_visibility_fixtures(
             'semantic_possible_import_alias_target_prefix(candidate_owner,target,alias.module,alias.offset,table)',
             'target_prefix.knownandtarget_prefix.matchesandtarget_prefix.end==candidate_owner.len')) or not all(fragment in facts['scope_owner'] for fragment in (
             'alias.name!="__using_alias"',
-            "alias.owner!=alias_name",
+            "alias_row:mutableu32=first_annotation_owned(table,annotations,alias_name)",
+            "alias_row<-next_annotation_owned(table,annotations,alias_name,alias_row)",
             "pma_import_annotation_branch_selection(alias,annotations,file,table)",
             "pma_alias_chain_ends_at(base,candidate,candidate.len,alias,annotations,table)",
             "pma_using_alias_is_shadowed(annotations,file,table,alias)",
@@ -105,7 +106,7 @@ def check_private_visibility_fixtures(
             "pma_argument_type_name(arguments[0],bound,bound_types)",
             "pma_symbol_has_private_marker(index,symbol)",
             "continueifnotunqualified_callandsymbol.module_owner!=owner",
-            "pma_unqualified_candidate_module_visible(index,annotations,current_module,symbol.module_owner,member)",
+            "pma_unqualified_candidate_module_visible(index,annotations,current_module,symbol.module_owner,member,table)",
             "first_parameter.name==actual_type",
             "actual_type==\"int\"and(first_parameter.kind==SemTypeKind.Intorfirst_parameter.kind==SemTypeKind.Char)",
             "symbol.module_owner==\"\"orpma_within_module(current_module,symbol.module_owner)",
@@ -113,7 +114,7 @@ def check_private_visibility_fixtures(
             "first_parameter.kind==SemTypeKind.Namedandfirst_parameter.name==actual_typeandpma_named_type_spelling_is_unique(table,first_parameter.name)",
             "pma_generic_parameter_identity(annotations,first_parameter.name,symbol)")) or not all(fragment in facts['candidate_module_visibility'] for fragment in (
             'candidate_module==""orpma_within_module(current_module,candidate_module)',
-            "pma_imported_module_member_visible(index,annotations,current_module,candidate_module,member)")) or not all(fragment in facts['private_candidate_rank'] for fragment in (
+            "pma_imported_module_member_visible(index,annotations,current_module,candidate_module,member,table)")) or not all(fragment in facts['private_candidate_rank'] for fragment in (
             'actual_type=="bool"',
             "public_rank>0.usize()",
             "pma_generic_parameter_identity(annotations,first_parameter.name,symbol)")):

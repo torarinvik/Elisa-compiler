@@ -321,7 +321,7 @@ else:
         raise SystemExit("Try receiver ranking must detect Core overload sets across all visible module candidates")
     candidate_set = compact_inline(function_section(source_text, "callable_row_in_ufcs_candidate_set_indexed"))
     if not all(fragment in candidate_set for fragment in (
-            'if callee_qualifier != "": return false if not try_error_alias_module_visible(annotations, candidate_module, enclosing_module) return callable_qualified_module_matches_candidate(annotations, candidate_module, enclosing_module, callee_qualifier, name, table)',
+            'if callee_qualifier != "": return false if not try_error_alias_module_visible(annotations, candidate_module, enclosing_module, table) return callable_qualified_module_matches_candidate(annotations, candidate_module, enclosing_module, callee_qualifier, name, table)',
             "candidate_module == scope_module and callable_named_declaration_in_module",
             "callable_wildcard_imported_row_in_scope(annotations, table, name, candidate_module, scope_module)",
             "return callable_program_selective_import_row(annotations, name, candidate_module)")):
@@ -343,12 +343,12 @@ else:
     qualified_module_match = compact_inline(function_section(source_text, "callable_qualified_module_matches_candidate"))
     if not all(fragment in qualified_module_match for fragment in (
             "callable_module_path_matches_suffix(symbol.module_owner, scope_module, callee_qualifier)",
-            "callable_function_declaration_visible(annotations, name, symbol.module_owner, symbol.line, symbol.offset, enclosing_module)",
+            "callable_function_declaration_visible(annotations, name, symbol.module_owner, symbol.line, symbol.offset, enclosing_module, table)",
             "semantic_possible_import_alias_head_target(alias_head, enclosing_module, before_offset, table)",
             "semantic_possible_import_alias_target_prefix(symbol.module_owner, alias.raw_target, alias.scope, alias.offset, table)",
             "candidate_module == callee_qualifier and callable_named_visible_declaration_in_module(table, annotations, name, candidate_module, enclosing_module)")) or "module_last_segment(candidate_module)" in qualified_module_match:
         raise SystemExit("Try qualified overload ranking must use exact lexical modules, the shared global alias winner, and an exact root path")
-    if 'return false if not try_error_alias_module_visible(annotations, candidate_module, enclosing_module) return false if not callable_function_declaration_visible(annotations, name, candidate_module, declaration_line, declaration_offset, enclosing_module) return callable_qualified_module_matches_candidate(annotations, candidate_module, enclosing_module, callee_qualifier, name, table)' not in ordinary_row:
+    if 'return false if not try_error_alias_module_visible(annotations, candidate_module, enclosing_module, table) return false if not callable_function_declaration_visible(annotations, name, candidate_module, declaration_line, declaration_offset, enclosing_module, table) return callable_qualified_module_matches_candidate(annotations, candidate_module, enclosing_module, callee_qualifier, name, table)' not in ordinary_row:
         raise SystemExit("Try ordinary qualified lookup must reject private modules and exact private members while sharing the path matcher")
     linear_scope = compact_inline(function_section(source_text, "callable_row_in_scope"))
     if "callable_qualified_module_matches_candidate(annotations, candidate_module, enclosing_module, callee_qualifier, name, table)" not in linear_scope or "module_last_segment(candidate_module)" in linear_scope:
@@ -405,18 +405,18 @@ else:
     ordinary_local = ordinary_row.find("if callable_named_visible_declaration_in_module(table, annotations, name, scope_module, enclosing_module): return candidate_module == scope_module")
     ordinary_parent_walk = ordinary_row.find("scope_module <- try_noncall_module_parent(scope_module)")
     ordinary_wildcard = ordinary_row.find("wildcard: (found: bool, matches: bool) = callable_first_wildcard_imported_row")
-    ordinary_selective = ordinary_row.find("return callable_program_selective_import_row_visible(annotations, name, candidate_module, enclosing_module)")
+    ordinary_selective = ordinary_row.find("return callable_program_selective_import_row_visible(annotations, name, candidate_module, enclosing_module, table)")
     if min(ordinary_local, ordinary_parent_walk, ordinary_wildcard, ordinary_selective) < 0 or not (
             ordinary_local < ordinary_parent_walk < ordinary_wildcard < ordinary_selective):
         raise SystemExit("Try ordinary lookup must scan every visible lexical parent before wildcard imports and selective aliases")
     visible_lexical_declaration = compact_inline(function_section(source_text, "callable_named_visible_declaration_in_module"))
     if not all(fragment in visible_lexical_declaration for fragment in (
-            "callable_function_declaration_visible(annotations, name, module, symbol.line, symbol.offset, enclosing_module)",
+            "callable_function_declaration_visible(annotations, name, module, symbol.line, symbol.offset, enclosing_module, table)",
             "symbol.kind != SymbolKind.Func or symbol.name != name or symbol.module_owner != module")):
         raise SystemExit("Try lexical lookup must skip inaccessible declarations instead of letting them shadow visible imports")
     callable_declaration_visibility = compact_inline(function_section(source_text, "callable_function_declaration_visible_with"))
     if not all(fragment in callable_declaration_visibility for fragment in (
-            "try_error_alias_module_visible(annotations, candidate_module, lexical_module)",
+            "try_error_alias_module_visible(annotations, candidate_module, lexical_module, table)",
             'annotation.owner != "__section_private" and annotation.owner != "__section_public"',
             "annotation.offset == declaration_offset",
             "annotation.line == declaration_line",
@@ -429,7 +429,7 @@ else:
             'binding.name != "__binding_wildcard_import"',
             "try_noncall_module_is_ancestor(binding.module, enclosing_module)",
             "semantic_import_resolved_owner_matches(table, symbol.module_owner, binding.owner, binding.module)",
-            "callable_function_declaration_visible(annotations, name, symbol.module_owner, symbol.line, symbol.offset, enclosing_module)",
+            "callable_function_declaration_visible(annotations, name, symbol.module_owner, symbol.line, symbol.offset, enclosing_module, table)",
             "ambiguous_imports <- true if selected_found and selected_target != symbol.module_owner",
             "selected_scope_length: mutable usize = enclosing_module.len + 1.usize()",
             "binding.module.len < selected_scope_length",
