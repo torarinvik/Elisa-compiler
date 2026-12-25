@@ -472,6 +472,7 @@ seed_build() {
   else
     bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" >"$seed_profile_hook_source"
   fi
+  seed_write_processor_check "$ELISACORE_TARGET_CPU" >>"$seed_profile_hook_source"
   seed_link_extra_objects+=("$ELISA_SEED_LLVM_BRIDGE")
   seed_cxx_lib=-lc++
   [[ "$ELISA_HOST_OS" == Linux ]] && seed_cxx_lib=-lstdc++

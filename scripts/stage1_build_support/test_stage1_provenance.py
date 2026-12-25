@@ -473,6 +473,14 @@ with tempfile.TemporaryDirectory() as directory:
                     expected["seed_configuration"], exact=True
                 )
                 assert changed_seed["optimization_level"] == "-O3"
+                # The seed names the processor. A later check keeps the name, whatever its caller
+                # compiles for.
+                assert "target_processor" not in changed_seed
+                with patch.dict(os.environ, {"ELISA_STAGE1_SEED_TARGET_PROCESSOR": "x86-64-v2"}):
+                    named_seed = stage1_provenance.seed_configuration_fingerprint(changed_seed, exact=True)
+                assert named_seed["target_processor"] == "x86-64-v2"
+                with patch.dict(os.environ, {"ELISACORE_TARGET_CPU": "native"}):
+                    assert stage1_provenance.seed_configuration_fingerprint(named_seed, exact=True) == named_seed
             stage1_provenance.record(project, product, expected)
             manifest_path = stage1_provenance.manifest_path(product)
             manifest = json.loads(manifest_path.read_text())
