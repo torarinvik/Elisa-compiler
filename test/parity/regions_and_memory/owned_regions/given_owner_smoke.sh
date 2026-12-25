@@ -4,7 +4,7 @@
 # test/fixtures/owners_given_on/moved keeps the owner after the call, and gives every region back
 # once: test/parity/region_ledger.sh counts them and overwrites each one that is given back. The
 # program of the same name in test/fixtures/owners_given_on/refused leaves `move` out, and is an
-# error that says to write it.
+# error that says to write it. A `lmut` parameter gives the owner back, and needs no `move`.
 #
 # Usage: test/parity/regions_and_memory/owned_regions/given_owner_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -21,23 +21,30 @@ failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 errors() { grep -E '\.elisa:[0-9]+' "$WORK/log" | grep -v 'warning:' || true; }
 
+# check_ended FOLDER/NAME: the program answers 0 and gives every region back once.
+check_ended() {
+  local optimization
+  for optimization in 0 2; do
+    bash "$ROOT/test/parity/region_ledger.sh" "$WORK/program" "$FIXTURES/$1.elisa" "-O$optimization" >"$WORK/log" 2>&1 \
+      || { fail "$1 -O$optimization: not built: $(errors | head -1)"; continue; }
+    elisa_run_timeout 20 "$WORK/program" >/dev/null 2>"$WORK/ledger" || fail "$1 -O$optimization: exit $?, want 0"
+    grep -Eq '^regions: [1-9][0-9]* made, 0 kept, 0 given back more than once$' "$WORK/ledger" \
+      || fail "$1 -O$optimization: $(tail -1 "$WORK/ledger")"
+  done
+}
+
 programs=0
 for source in "$FIXTURES"/moved/*.elisa; do
   programs=$((programs + 1))
   name="$(basename "$source" .elisa)"
-  for optimization in 0 2; do
-    bash "$ROOT/test/parity/region_ledger.sh" "$WORK/program" "$source" "-O$optimization" >"$WORK/log" 2>&1 \
-      || { fail "moved/$name -O$optimization: not built: $(errors | head -1)"; continue; }
-    elisa_run_timeout 20 "$WORK/program" >/dev/null 2>"$WORK/ledger" || fail "moved/$name -O$optimization: exit $?, want 0"
-    grep -Eq '^regions: [1-9][0-9]* made, 0 kept, 0 given back more than once$' "$WORK/ledger" \
-      || fail "moved/$name -O$optimization: $(tail -1 "$WORK/ledger")"
-  done
+  check_ended "moved/$name"
   if "$STAGE1" -emit obj -O0 -o "$WORK/program.o" "$FIXTURES/refused/$name.elisa" >"$WORK/log" 2>&1; then
     fail "refused/$name: accepted"
   elif ! errors | grep -q '`move\|must be moved explicitly'; then
     fail "refused/$name: refused for another reason: $(errors | head -1)"
   fi
 done
+check_ended lent/threaded
 
 [[ "$programs" -gt 0 ]] || fail "no programs in $FIXTURES"
 [[ "$failures" -eq 0 ]] || { echo "given owner smoke: $failures failure(s)" >&2; exit 1; }
