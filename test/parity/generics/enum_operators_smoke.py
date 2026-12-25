@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """An operator on a value of an enum calls the method that the program declares for it. Without one
-the program is refused, with a message that says how to give the enum the operator.
+the program is refused, with a message that says how to give the enum the operator. A range of
+members needs none: it compares their places in the enum.
 
 Each program that runs returns 7. Each kind of enum goes through the same programs: one of bare
 variants, a const enum, one whose variants have fields, and one that inherits from another.
@@ -86,6 +87,33 @@ def running_programs(declaration):
         "an own ==": implements("Eq", "__eq__", result="bool", body="true") + main_with(LOW, "high: Tone = Tone.High", f"return {ANSWER} if low == high and not (low != high) else 1"),
         "the built-in ==": main_with(LOW, "high: Tone = Tone.High", f"return {ANSWER} if low != high and low == low else 1"),
         "the built-in == beside another operator": ADD + main_with(LOW, "high: Tone = Tone.High", f"return {ANSWER} if low != high and low == low else 1"),
+    }
+    return {name: declaration + IS_HIGH + text for name, text in programs.items()}
+
+
+def range_programs(declaration):
+    """What asks whether a member lies in a range: by the places in the enum, not by its operators."""
+
+    def of_middle(test, before=""):
+        asked = "mask: i64 = " + " + ".join(f"({place} if found(Tone.{name}) else 0)" for place, name in ((1, "Low"), (2, "High"), (4, "Loud")))
+        return f"{before}\ndef found(tone: Tone) -> bool:\n    {test}\n" + main_with(asked, f"return {ANSWER} if mask == 2 else 1")
+
+    limits = "\ndef held(tone: Tone) -> Tone:\n    {}\n    tone\n"
+    programs = {
+        "a closed range": of_middle("tone in {Tone.High..=Tone.High}"),
+        "an open range": of_middle("tone in {Tone.High..<Tone.Loud}"),
+        "a range outside braces": of_middle("tone in Tone.High..<Tone.Loud"),
+        "a range in a list": of_middle("tone in [Tone.High..<Tone.Loud]"),
+        "bounds without the enum": of_middle("tone in {.High..=High}"),
+        "a range beside a member": of_middle("tone not in {.Low..<High, .Loud}"),
+        "bounds in locals": of_middle("low: Tone = Tone.High\n    high: Tone = Tone.Loud\n    tone in {low..<high}"),
+        "a bound in a constant": of_middle("tone in {Tone.High..<TOP}", "\nconst TOP: Tone = Tone.Loud\n"),
+        "a range in an arm": of_middle("match tone:\n        _ if tone in {Tone.High..<Tone.Loud}: true\n        _: false"),
+        "a range over a type parameter": of_middle("within[Tone](tone, Tone.High, Tone.Loud)", "\ndef within[T](value: T, low: T, high: T) -> bool: value in {low..<high}\n"),
+        "a range before a call": limits.format("requires tone in {Tone.Low..=Tone.High}") + main_with(high_if("held(Tone.High)")),
+        "a range after a call": limits.format("ensures result in {Tone.Low..<Tone.Loud}") + main_with(high_if("held(Tone.High)")),
+        "a value that is computed once": "\ndef taken(count: mutable i64&) -> Tone:\n    count <- count + 1\n    Tone.Loud\n"
+        + main_with("count: mutable i64 = 0", "found: bool = taken(&count) in {Tone.Low..<Tone.High, Tone.High..=Tone.Loud}", f"return {ANSWER} if found and count == 1 else 1"),
     }
     return {name: declaration + IS_HIGH + text for name, text in programs.items()}
 
@@ -246,6 +274,8 @@ def main():
     runs |= {"an enum of a module": MODULE, "an enum with an array": EQUAL_BY_COUNT, "a recursive enum": EQUAL_BY_DEPTH}
     for kind, declaration in KINDS.items():
         runs |= {f"{kind}: {name}": text for name, text in running_programs(declaration).items()}
+        if kind in ("bare variants", "const enum"):
+            runs |= {f"{kind}: {name}": text for name, text in range_programs(declaration).items()}
         refused |= {f"{kind}: {name}": case for name, case in refused_programs(declaration, kind).items()}
     with tempfile.TemporaryDirectory(prefix="enum-operators-") as folder:
         checker = Checker(folder)

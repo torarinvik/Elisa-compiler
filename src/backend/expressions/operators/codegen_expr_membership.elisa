@@ -6,6 +6,14 @@ include "./codegen_range_membership_policy.elisa"
 
 extend Backend:
     private:
+        # Whether NUMBER, which has been computed, lies in the range LOW RANGE_OPERATOR HIGH. Each
+        # bound is compared as a number, so members of an enum are compared by their places in it,
+        # whether or not the enum has an ordering of its own.
+        def emit_range_test(number: ComparedInteger, low: Expr, range_operator: TokenKind, high: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            reaches_low: LLVMValueRef = get (emit_comparison_with_value(TokenKind.GtEq, number, low, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            within_high: LLVMValueRef = get (emit_comparison_with_value(BackendRangeMembershipPolicy::upper_operator(range_operator), number, high, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            LLVMBuildAnd(builder, reaches_low, within_high, "in.range")
+
         def emit_expression_membership(expression: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, handled: mutable bool&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if expression is Expr.Binary(in_left, in_operator, in_right, in_line):
                 if in_operator == TokenKind.In:
@@ -17,13 +25,7 @@ extend Backend:
                             in_operand_type: ValueType = expression_type(in_left, local_scope, fns, structs, generics)
                             if is_numeric_type(in_operand_type) or in_operand_type.kind == TypeKind.Signed or in_operand_type.kind == TypeKind.Unsigned:
                                 if (emit_expression(in_left, in_operand_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is in_left_value:
-                                    # Each bound is compared as in `x >= lo and x <= hi`.
-                                    in_number: ComparedInteger = ComparedInteger{value: in_left_value, value_type: in_operand_type}
-                                    if (emit_comparison_with_value(TokenKind.GtEq, in_number, range_lo, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is lo_ok:
-                                        if (emit_comparison_with_value(BackendRangeMembershipPolicy::upper_operator(range_op), in_number, range_hi, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is hi_ok:
-                                            return LLVMBuildAnd(builder, lo_ok, hi_ok, "in.range")
-                                        return null
-                                    return null
+                                    return emit_range_test(ComparedInteger{value: in_left_value, value_type: in_operand_type}, range_lo, range_op, range_hi, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                                 return null
                     # `x in s` over a SET — the RHS is a DynSet expression (not an array
                     # literal). Lowers to `arena_set_contains[T](&s, x) -> bool` (std). Checked
@@ -123,29 +125,17 @@ extend Backend:
                                 # A RANGE candidate (`x in {1..=3, 8..<10}`) is not a scalar to
                                 # compare with ICmp -- emit_expression declines it, which killed
                                 # the whole OR-chain and every membership set containing a range.
-                                # Test it as `x >= lo and x <(=) hi` instead, OR-ed in like any
-                                # other candidate.
-                                #
-                                # Synthesized as EXPRESSIONS and routed back through
-                                # emit_expression rather than picking ICmp predicates here: the
-                                # comparison path already gets signed-vs-unsigned right for the
-                                # operand type, and duplicating that choice is how a `u64`
-                                # membership test would silently get a signed compare.
+                                # It is tested by its bounds instead, OR-ed in like any other
+                                # candidate.
                                 in_is_range: mutable bool = false
-                                if in_element is Expr.Binary(in_range_lo, in_range_operator, in_range_hi, in_range_line):
+                                if in_element is Expr.Binary(in_range_lo, in_range_operator, in_range_hi, _):
                                     if BackendRangeMembershipPolicy::is_range_operator(in_range_operator):
                                         in_is_range <- true
-                                        in_upper_operator: TokenKind = BackendRangeMembershipPolicy::upper_operator(in_range_operator)
-                                        # Range BOUNDS may themselves be the leading-dot shorthand
-                                        # (`kind in {.IF..=IDENT}`); resolve each to `Enum.Variant`.
-                                        # The bounds may be the leading-dot shorthand (`.IF`) or,
-                                        # for the SECOND bound, an UNQUALIFIED member name
-                                        # (`.IF..=IDENT`) -- the spelling stage0 accepts and the
-                                        # one that kept this whole set declining.
-                                        in_lower_test: Expr = (Expr.Binary(in_left, TokenKind.GtEq, resolved_bare_enum_member(resolved_shorthand_member(in_range_lo, structs), local_scope, structs), in_range_line))
-                                        in_upper_test: Expr = (Expr.Binary(in_left, in_upper_operator, resolved_bare_enum_member(resolved_shorthand_member(in_range_hi, structs), local_scope, structs), in_range_line))
-                                        in_range_test: Expr = (Expr.Binary(in_lower_test, TokenKind.And, in_upper_test, in_range_line))
-                                        if (emit_expression(in_range_test, ValueType{kind: TypeKind.Bool, bits: 1}, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is in_range_value:
+                                        # A bound may leave out the enum, as `.IF`, and an upper one
+                                        # the dot as well, as in `kind in {.IF..=IDENT}`.
+                                        in_lowest: Expr = resolved_bare_enum_member(resolved_shorthand_member(in_range_lo, structs), local_scope, structs)
+                                        in_highest: Expr = resolved_bare_enum_member(resolved_shorthand_member(in_range_hi, structs), local_scope, structs)
+                                        if (emit_range_test(ComparedInteger{value: in_left_value, value_type: in_operand_type}, in_lowest, in_range_operator, in_highest, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is in_range_value:
                                             in_result <- LLVMBuildOr(builder, in_result, in_range_value, "in.range.or")
                                         else:
                                             in_declined <- true
