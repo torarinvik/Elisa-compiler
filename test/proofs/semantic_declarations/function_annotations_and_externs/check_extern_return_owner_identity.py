@@ -36,6 +36,7 @@ borrow_checker = function_source(BORROW_CHECKER, "check_extern_borrow_annotation
 declaration_checker = function_source(BORROW_CHECKER, "check_unknown_function_annotation_declarations")
 infallible_checker = function_source(WRAPPER_CHECKER, "ewr_extern_return_is_known_infallible")
 try_alias_checker = function_source(TRY_CHECKER, "try_noncall_callable_error_family")
+declared_outside = function_source(TRY_CHECKER, "is_declared_outside")
 extern_lender_collector = function_source(BORROW_AFTER_MOVE, "bam_collect_extern_lenders")
 
 extern_return_row = re.search(
@@ -76,9 +77,10 @@ for fragment in (
 ):
     if fragment not in infallible_checker:
         raise SystemExit("infallible extern return fallback must match all metadata by exact owner position")
-if "annotation.line == marker.line and annotation.offset == marker.offset" not in try_alias_checker or \
-        'annotation.name == "__extern_return_text_complete"' not in try_alias_checker or \
-        'annotation.name == "__export_fn"' not in try_alias_checker:
+if "is_declared_outside(" not in try_alias_checker or \
+        "signature.line == marker.line and signature.offset == marker.offset" not in declared_outside or \
+        'signature.name == "__extern_return_text_complete"' not in declared_outside or \
+        'signature.name == "__export_fn"' not in declared_outside:
     raise SystemExit("try alias metadata fallback must pair exported/extern completion markers by exact position")
 if 'Ast::EnumAnnotation{owner: name, name: "__export_fn", line: token.line, offset: token.start, pos: Ast::pos_of_token(token)}' not in producer:
     raise SystemExit("export function marker used by the try fallback must retain its source token offset")
