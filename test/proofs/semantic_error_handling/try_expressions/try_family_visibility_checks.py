@@ -16,7 +16,7 @@ def check_try_family_visibility(
         raise SystemExit("Try import path matching must distinguish lexical wildcard visibility from selective imports, which also count only in their own module")
     wildcard_scope_filter = 'import_row.module != scope_module or import_row.name != "__binding_wildcard_import"'
     if not all(fragment in facts['direct_import_visibility'] for fragment in (
-            "try_error_alias_module_visible(annotations, declaration.module, function_module)",
+            "try_error_alias_module_visible(annotations, declaration.module, function_module, table)",
             wildcard_scope_filter,
             'if scope_module == ""',
             'import_row.owner != "__from_member" or import_row.name != declaration.name',
