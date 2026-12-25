@@ -36,6 +36,9 @@ Generated-code quality is never traded for compile speed.
   then inlines only small functions of the others, so the product is slightly slower. The
   development rebuild (`scripts/elisac_stage1.sh --rebuild`) turns it on; seeds and every
   other build leave it off, and the product's provenance records which was used.
+- `ELISA_STAGE1_CHECK_BESIDE_GENERATION=0` checks the program before it generates code, in one
+  process, and `=1` does both at the same time in two. Without it, programs of a megabyte or more
+  take two. The output and the messages are the same (`src/driver/host/generation_process.elisa`).
 - `ELISA_STAGE1_PART_CACHE_DIR=FOLDER` keeps the object of each partition of such a build in
   FOLDER and reuses it when the partition comes up again unchanged, so a rebuild after a small
   edit compiles only the partitions the edit reaches. The development rebuild uses
