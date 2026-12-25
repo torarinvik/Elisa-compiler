@@ -78,6 +78,10 @@ whatever else has its name. `checked[i64](1, n)` is judged like `checked(1, n)`,
 method for the type of `value`, or by the function that its field `name` holds, and
 `Effect.operation(x)` by what the operation declares in its effect.
 
+A name in `error[..]` may be an error set, another name for one (`type Trouble = Provider::Fault`), a
+single variant where only one set has it (`error[Low, High]`), or an `errorset` parameter, which stands
+for the errors of the function that the call is given. The errors to handle are those it means.
+
 `match f(x):` and `f(x) is Variant` have no place for an error, so both are refused where `f` may raise.
 Write `match try f(x):`, `catch f(x):`, or give the value a name with `try` first.
 

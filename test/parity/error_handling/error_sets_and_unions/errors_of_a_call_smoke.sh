@@ -3,9 +3,10 @@
 # The errors that a `match`, an `is`, a `catch` or a `try` counts with are those of the function that
 # the call runs: with its type written out, a method whose name some struct also has as a field, or
 # an operation of an effect beside a function of its name. An error left out in one of these forms
-# once passed without a word, and the program went on with a value that nobody had set.
+# once passed without a word, and the program went on with a value that nobody had set. So did one of
+# an error set that `error[..]` names by some of its variants, by another name or by a parameter.
 #
-# Both compilers run the first program at -O0 and -O2 and refuse each of the others.
+# Both compilers run the first three programs at -O0 and -O2 and refuse each of the others.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -24,15 +25,17 @@ fail() { echo "errors of a call smoke FAIL: $1" >&2; exit 1; }
 [[ -x "$ELISACORE_BIN" ]] || fail "stage0 unavailable at $ELISACORE_BIN"
 [[ -x "$CLANG" && -f "$RUNTIME" ]] || fail "no clang or no runtime object to link with"
 
-for compiler in "$ELISACORE_BIN" "$STAGE1"; do
-    for level in -O0 -O2; do
-        "$compiler" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/followed_calls.elisa" > "$WORK/log" 2>&1 ||
-            fail "$compiler $level refused followed_calls: $(grep -v warning "$WORK/log" | head -3)"
-        "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/program.o" "$RUNTIME" ||
-            fail "$compiler $level: followed_calls does not link"
-        status=0
-        "$WORK/program" || status=$?
-        [[ "$status" == 0 ]] || fail "$compiler $level: form $status of followed_calls goes another way"
+for program in followed_calls beside_a_raising_module named_error_sets; do
+    for compiler in "$ELISACORE_BIN" "$STAGE1"; do
+        for level in -O0 -O2; do
+            "$compiler" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/$program.elisa" > "$WORK/log" 2>&1 ||
+                fail "$compiler $level refused $program: $(grep -v warning "$WORK/log" | head -3)"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/program.o" "$RUNTIME" ||
+                fail "$compiler $level: $program does not link"
+            status=0
+            "$WORK/program" || status=$?
+            [[ "$status" == 0 ]] || fail "$compiler $level: $program ends with $status"
+        done
     done
 done
 
@@ -148,4 +151,30 @@ def pick(held: Holder) -> i64 error[Trouble.Bad]$can:
     rank(verdict)
 PROGRAM
 done
-echo "errors of a call smoke OK: 1 program by both compilers at -O0 and -O2, $count refused"
+
+# The error set may be named otherwise than by its own name, or by some of its variants.
+while IFS='|' read -r form errors call; do
+    refused "$form" 'missing Trouble.Worse' <<PROGRAM
+type Mishap = Trouble
+
+def read(number: i64) -> i64 error[$errors]:
+    raise Trouble.Worse if number > 3
+    number
+
+def bridged[errorset Errors](callback: fn(i64) -> i64 error[Errors], number: i64) -> i64 error[Errors]:
+    try callback(number)
+
+def pick(number: i64) -> i64:
+    result: i64 = catch $call:
+        value: value
+        Trouble.Bad: 7
+    result
+PROGRAM
+done <<'FORMS'
+variants|Bad, Worse|read(number)
+other_name|Mishap|read(number)
+parameter|Trouble|bridged(read, number)
+parameter_of_another_name|Mishap|bridged(read, number)
+FORMS
+
+echo "errors of a call smoke OK: 3 programs by both compilers at -O0 and -O2, $count refused"
