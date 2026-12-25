@@ -5,7 +5,7 @@ extend Semantic:
         # top-level expression initializes, since stage0 says "darray literal element" when the
         # expected type is a darray.
         def check_affine_moves(value: Ast::Expr, array_context: sview @source, names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, refs: darray[bool]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 match value:
                     Expr.Call(callee, arguments, argument_names, call_line):
                         callee_name: sview = match callee:
@@ -13,20 +13,12 @@ extend Semantic:
                             Expr.Scope(_, name, _): name
                             _: sview("", 0, 0)
                         if callee_name != "":
-                            argument_index: mutable usize = 0
-                            for argument in arguments |argument_index, table| -> table:
-                                if argument is Expr.Ident(source_name, source_line):
-                                    source_type: sview = local_type_of(names, types, source_name)
-                                    parameter_type: sview = function_parameter_type_at_firm(table, callee_name, argument_index)
-                                    # A reference argument lends, it does not copy: stage0 reports only the
-                                    # parameter mismatch (`expects K, got K&`) when the parameter is by value.
-                                    source_is_ref: bool = affine_local_is_ref(names, refs, source_name)
-                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: source_name, pos: source_line, line: source_line.line, expected: "Call", actual: callee_name, detail: affine_move_subject(table, source_type)}) if source_type != "" and source_type == parameter_type and struct_is_affine(table, source_type) and not source_is_ref
-                                # `sink(p.h)` / `sink(xs[0])` copies the field or element out.
-                                projected_argument: sview = affine_projection_type(argument, names, types, elems, table)
-                                if projected_argument != "" and projected_argument == function_parameter_type_at_firm(table, callee_name, argument_index):
-                                    table <- push_affine_projection_move(argument, projected_argument, "Call", callee_name, table)
-                                argument_index <- argument_index + 1
+                            table <- check_affine_arguments(callee_name, arguments, 0, "Call", names, types, elems, refs, table)
+                        elif callee is Expr.Field(receiver, method_name, _):
+                            # `kept.taken()` is `taken(kept)`, unless `kept` names a module or an enum.
+                            table <- check_affine_arguments(method_name, [receiver], 0, "Receiver" if arguments.count == 0 else "Receiver and arguments", names, types, elems, refs, table)
+                            named: sview = ident_name_of(receiver)
+                            table <- check_affine_arguments(method_name, arguments, 1, "Call", names, types, elems, refs, table) if named == "" or (any name in names where name == named)
                         # `xs.push(t)` on a darray local moves `t` into the darray.
                         match callee:
                             Expr.Field(Expr.Ident(receiver_name, receiver_line), method_name, method_line):
@@ -124,11 +116,81 @@ extend Semantic:
                             _: false
                         table <- check_affine_move_site(body, "list comprehension element", "", names, types, elems, refs, table) if not shadowed
                         table <- check_affine_moves(iterable, "array element", names, types, elems, refs, table)
-                        table <- check_affine_moves(condition, "array element", names, types, elems, refs, table)
-                        table <- check_affine_moves(body, "array element", names, types, elems, refs, table)
+                        table <- check_affine_repeated([condition, body], loop_variable, names, types, elems, refs, table)
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        table <- check_affine_moves(scrutinee, "array element", names, types, elems, refs, table)
+                        table <- check_affine_arms(scrutinee, arms, names, types, elems, refs, table)
                     _:
                         pass
 
+        # What a comprehension works out for each element, where `variable` hides an owner of that name.
+        def check_affine_repeated(values: darray[Ast::Expr], variable: sview @source, names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, refs: darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                inside: darray[usize] = [row for row in 0..<names.count if names[row] != variable]
+                inside_names: darray[sview] = [names[row] for row in inside]
+                inside_types: darray[sview @source] = [types[row] for row in inside]
+                inside_elems: darray[sview @source] = [elems[row] for row in inside]
+                inside_refs: darray[bool] = [refs[row] for row in inside]
+                for value in values |table| -> table:
+                    table <- check_affine_moves(value, "array element", inside_names, inside_types, inside_elems, inside_refs, table)
+
+        # The statements in the arms of a `match` or `catch` that gives a value. What an arm gives is
+        # checked where the value goes (check_affine_handed_value).
+        def check_affine_arms(scrutinee: Ast::Expr, arms: darray[Ast::MatchArm], names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, refs: darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                inside_names: mutable darray[sview] = names.clone()
+                inside_types: mutable darray[sview @source] = types.clone()
+                inside_elems: mutable darray[sview @source] = elems.clone()
+                inside_refs: mutable darray[bool] = refs.clone()
+                markers: darray[Ast::EnumAnnotation] = table.owner_moves.markers.clone()
+                returns_reference: bool = table.owner_moves.returns_reference
+                table <- check_affine_taken(scrutinee, arms, names, types, elems, table)
+                for arm in arms |table, inside_names, inside_types, inside_elems, inside_refs| -> table:
+                    affine_push_matched(scrutinee, arm.pattern, inside_names, inside_types, inside_elems, inside_refs, table)
+                    table <- check_affine_collection_statements(arm.body, inside_names, inside_types, inside_elems, inside_refs, returns_reference, markers, table)
+                    affine_leave_scope(names.count, inside_names, inside_types, inside_elems, inside_refs)
+
+        # What a call of `function` copies out of an owner: `sink(t)`, `sink(p.h)` and `sink(xs[0])`.
+        # The first of `arguments` is given to the parameter at `first`. CONTEXT is "Call", or for what
+        # stands before the dot of a method "Receiver" or "Receiver and arguments".
+        def check_affine_arguments(function: sview @source, arguments: darray[Ast::Expr], first: usize, context: sview @source, names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, refs: darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for place, argument in arguments.enumerate() |table| -> table:
+                    if argument is Expr.Ident(source_name, source_line):
+                        source_type: sview = local_type_of(names, types, source_name)
+                        # A reference argument lends, it does not copy: stage0 reports only the
+                        # parameter mismatch (`expects K, got K&`) when the parameter is by value.
+                        copied: bool = source_type != "" and struct_is_affine(table, source_type) and not affine_local_is_ref(names, refs, source_name) and not affine_moved_by_protocol(source_line, table)
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: source_name, pos: source_line, line: source_line.line, expected: context, actual: function, detail: affine_move_subject(table, source_type)}) if copied and affine_parameter_takes(function, first + place, source_type, table)
+                    projected: sview = affine_projection_type(argument, names, types, elems, table)
+                    table <- push_affine_projection_move(argument, projected, context, function, table) if projected != "" and affine_parameter_takes(function, first + place, projected, table)
+
+        # Whether the owned parameter of a protocol state takes the local at `position` by itself.
+        def affine_moved_by_protocol(position: Ast::Pos, table: SymbolTable&) -> bool:
+            any moved in table.protocol_implicit_moves where moved.offset == position.offset and moved.end_offset == position.end_offset
+
+        # Whether a function of this name takes the struct `owner` by value at `position`, and none
+        # takes a reference to it there.
+        def affine_parameter_takes(function: sview, position: usize, owner: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                taken: mutable bool = false
+                declaration: mutable u32 = INVALID_DECL_ID_VALUE
+                seen: mutable usize = 0
+                started: mutable bool = false
+                next: mutable u32 = function_param_chain_head(table, function)
+                while next != SYMBOL_INDEX_ROW_NONE |taken, declaration, seen, started, next, table|:
+                    row: usize = next.usize()
+                    next <- table.function_param_name_next[row]
+                    continue if table.function_param_owner[row] != function
+                    declared: u32 = table.function_param_declaration_id[row].value if row < table.function_param_declaration_id.count else INVALID_DECL_ID_VALUE
+                    seen <- seen + 1 if started and declared == declaration else 0
+                    started <- true
+                    declaration <- declared
+                    continue if seen != position
+                    type_id: u32 = table.function_param_type_id[row]
+                    return false if interned_kind(type_id, table) == SemTypeKind.Ref and interned_name(interned_elem(type_id, 0, table), table) == owner
+                    taken <- taken or table.function_param_type[row] == owner
+                taken
 
         # The local a comprehension iterates: `xs`, `move xs` or `(xs)`; "" otherwise.
         def affine_iterated_local(iterable: Ast::Expr) -> sview:
@@ -210,8 +272,12 @@ extend Semantic:
                         table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: source_name, pos: source_line, line: source_line.line, expected: move_context, actual: target, detail: affine_move_subject(table, source_affine_type)}) if source_affine_type != "" and struct_is_affine(table, source_affine_type) and not lends
                     Expr.Paren(inner, _):
                         table <- check_affine_handed_value(inner, context, target, target_is_ref, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
-                    Expr.If(_, then_value, else_value, _):
+                    Expr.If(condition, then_value, else_value, position):
+                        scope_start: usize = names.count
+                        table <- check_affine_found_taken(condition, [Ast::Stmt.Expr(then_value, position)], names, types, elems, table)
+                        affine_push_found(condition, names, types, elems, refs, table)
                         table <- check_affine_handed_value(then_value, context, target, target_is_ref, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
+                        affine_leave_scope(scope_start, names, types, elems, refs)
                         table <- check_affine_handed_value(else_value, context, target, target_is_ref, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
                     Expr.Block(statements, block_value, _, block_position):
                         # `await task` parses as a value block marked `__await` at its
@@ -221,15 +287,24 @@ extend Semantic:
                         scope_start: usize = names.count
                         table <- check_affine_collection_statements(statements, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
                         table <- check_affine_handed_value(block_value, context, target, target_is_ref, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
-                        names.truncate(scope_start)
-                        types.truncate(scope_start)
-                        elems.truncate(scope_start)
-                        refs.truncate(scope_start)
+                        affine_leave_scope(scope_start, names, types, elems, refs)
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        for arm in arms |table, names, types, elems, refs| -> table:
+                            continue if affine_passes_result(arm)
+                            scope_start: usize = names.count
+                            affine_push_matched(scrutinee, arm.pattern, names, types, elems, refs, table)
+                            affine_push_declared(arm.body, names, types, elems, refs, table)
+                            table <- check_affine_handed_value(affine_arm_value(arm.body), context, target, target_is_ref, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
+                            affine_leave_scope(scope_start, names, types, elems, refs)
+                    # `get held else ...` takes the value out of the optional.
+                    Expr.GetElse(guarded, _, _):
+                        owner: sview @source = affine_owner_in_place(guarded, names, types, elems, table)
+                        table <- push_affine_projection_move(guarded, owner, "get", "", table) if owner != "" and not target_is_ref
                     _:
                         pass
 
         def check_affine_collection_statements(statements: darray[Ast::Stmt], names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&, return_is_ref: bool, tuple_annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 for statement in statements |table, names, types, elems, refs| -> table:
                     match statement:
                         Stmt.VarDecl(name, type_expression, value, line):
@@ -308,6 +383,10 @@ extend Semantic:
                                     types.push(projected_assign)
                                     elems.push("")
                                     refs.push(false)
+                            elif operator == TokenKind.Assign and not value_is_name and target is Expr.Ident(new_name, _):
+                                # The value is read before its name exists: an arm may use the same one.
+                                owner: sview @source = affine_unwritten_owner(value, names, types, table)
+                                affine_push_local(new_name, owner, names, types, elems, refs)
                         Stmt.Return(value, line):
                             if value is returned:
                                 table <- check_affine_call_copy(returned, names, types, elems, refs, table)
@@ -321,15 +400,33 @@ extend Semantic:
                         Stmt.Block(kind, clause, binding, body, line):
                             table <- check_affine_collection_statements(body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
                         Stmt.If(condition, then_body, else_body, line):
+                            scope_start: usize = names.count
+                            table <- check_affine_found_taken(condition, then_body, names, types, elems, table)
+                            affine_push_found(condition, names, types, elems, refs, table)
                             table <- check_affine_collection_statements(then_body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
+                            affine_leave_scope(scope_start, names, types, elems, refs)
                             table <- check_affine_collection_statements(else_body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
                         Stmt.While(condition, body, line):
+                            scope_start: usize = names.count
+                            table <- check_affine_found_taken(condition, body, names, types, elems, table)
+                            affine_push_found(condition, names, types, elems, refs, table)
                             table <- check_affine_collection_statements(body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
+                            affine_leave_scope(scope_start, names, types, elems, refs)
                         Stmt.For(bind, variables, iterable, body, line):
+                            scope_start: usize = names.count
+                            for variable in variables |names, types, elems, refs|:
+                                affine_push_local(variable, "", names, types, elems, refs)
                             table <- check_affine_collection_statements(body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
+                            affine_leave_scope(scope_start, names, types, elems, refs)
                         Stmt.Match(scrutinee, arms, line):
+                            table <- check_affine_taken(scrutinee, arms, names, types, elems, table)
                             for arm in arms |table, names, types, elems, refs| -> table:
+                                # A match that ends its function hands the value on just as well.
+                                continue if affine_passes_result(arm)
+                                scope_start: usize = names.count
+                                affine_push_matched(scrutinee, arm.pattern, names, types, elems, refs, table)
                                 table <- check_affine_collection_statements(arm.body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
+                                affine_leave_scope(scope_start, names, types, elems, refs)
                         _:
                             pass
 
@@ -340,6 +437,7 @@ extend Semantic:
         def check_affine_collection_unit(declarations: darray[Ast::Decl], annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 relevant: darray[Ast::EnumAnnotation] = [annotation for annotation in annotations if annotation.owner == "__tuple_label" or annotation.owner == "__await"]
+                table.owner_moves.markers <- relevant
                 table <- check_affine_collection(declarations, relevant, table) can Global{Read,Write}
 
         def check_affine_collection(declarations: darray[Ast::Decl], tuple_annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
@@ -355,13 +453,15 @@ extend Semantic:
                                 table <- check_affine_collection_type(parameter.type_expression, (Ast::Expr.Absent), table) can Global{Read,Write}
                                 table <- check_affine_reference_annotation(parameter.type_expression, parameter.name, line.line, tuple_annotations, table) can Global{Read,Write}
                                 names.push(parameter.name)
-                                types.push(affine_owner_through_ref(parameter.type_expression, table))
+                                owner: sview @source = affine_owner_through_ref(parameter.type_expression, table)
+                                types.push(owner if owner != "" else affine_binding_type(parameter.type_expression, table))
                                 elems.push(affine_local_element(parameter.type_expression, table))
                                 refs.push(affine_annotation_is_ref(parameter.type_expression))
                             return_is_ref: mutable bool = false
                             if return_type is declared_return:
                                 table <- check_affine_reference_annotation(declared_return, name, line.line, tuple_annotations, table) can Global{Read,Write}
                                 return_is_ref <- affine_annotation_is_ref(declared_return)
+                            table.owner_moves.returns_reference <- return_is_ref
                             table <- check_affine_collection_statements(body, names, types, elems, refs, return_is_ref, tuple_annotations, table) can Global{Read,Write}
                         Decl.Struct(name: struct_name, members: members, affinity: affinity, pos: struct_line, _):
                             for member in members |table| -> table:

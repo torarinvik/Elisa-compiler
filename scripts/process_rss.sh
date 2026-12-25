@@ -36,7 +36,8 @@ process_observe() {
         State:) PROCESS_STATE="$value" ;;
         VmRSS:) PROCESS_RSS_KB="$value"; break ;;
       esac
-    done <"/proc/$pid/status" 2>/dev/null || true
+    # The process may end between the test and the opening; the message must go nowhere, so stderr is redirected first.
+    done 2>/dev/null <"/proc/$pid/status" || true
     return 0
   fi
   # One snapshot keeps state and RSS consistent if the child exits between

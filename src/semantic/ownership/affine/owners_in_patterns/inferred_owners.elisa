@@ -1,0 +1,284 @@
+# Must-use locals whose type comes from their value: `held = move token`, and a local given a
+# literal, a conditional, a block or a `match`. They owe what a local with a written type owes.
+extend Semantic:
+    private:
+        # The value that an arm gives: its last statement.
+        def affine_arm_value(body: darray[Ast::Stmt]) -> Ast::Expr:
+            can Abort.Panic:
+                return (Ast::Expr.Absent) if body.count == 0
+                return match body[body.count - 1]:
+                    Stmt.Expr(value, _): value
+                    _: (Ast::Expr.Absent)
+
+        # Whether the first of the arms after `catch` gives the call's own result.
+        def affine_gives_result(arms: darray[Ast::MatchArm], table: mutable SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if arms.count == 0
+                match arms[0].pattern:
+                    Pattern.Binding(result): affine_place(affine_unwrapped(affine_arm_value(arms[0].body)), table) == result
+                    _: false
+
+        # The name that an arm ends in. The last statement of a function returns its value, so the
+        # arm of a `match` that ends the function holds `return kept` for `kept: kept`.
+        def affine_arm_name(body: darray[Ast::Stmt]) -> sview @source:
+            can Abort.Panic:
+                return "" if body.count == 0
+                return match body[body.count - 1]:
+                    Stmt.Expr(value, _): ident_name_of(value)
+                    Stmt.Return(value, _):
+                        if value is returned: ident_name_of(returned)
+                        else: ""
+                    _: ""
+
+        # Whether the arm does nothing but give what its pattern names: `kept: kept`. The value goes
+        # through, and nothing else owns it.
+        def affine_passes_result(arm: Ast::MatchArm) -> bool:
+            can Abort.Panic:
+                return false if arm.body.count != 1
+                match arm.pattern:
+                    Pattern.Binding(name): affine_arm_name(arm.body) == name
+                    _: false
+
+        # The type of the owner that stays in the place `read` while a pattern looks at it, as in
+        # `match held:` and `if held is kept:`, or "". A `match` uses an enum up, so its arms may
+        # take what it holds, and a `linear` value is used up under rules of its own.
+        def affine_owner_in_place(read: Ast::Expr, names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                owner: sview @source = match read:
+                    Expr.Paren(inner, _): affine_owner_in_place(inner, names, types, elems, table)
+                    Expr.Ident(held, _): local_type_of(names, types, held)
+                    _: affine_projection_type(read, names, types, elems, table)
+                owner if affine_frees_itself(owner, table) else ""
+
+        # Whether a local of the type `name` is destroyed, or gives its regions back, where its scope
+        # ends: the type has a `__drop__`, owns a region, or holds such a value.
+        def affine_frees_itself(name: sview, table: mutable SymbolTable&, depth: usize = 0) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if name == "" or depth > 16 or not struct_is_affine(table, name)
+                return true if Ast::owned_dynamic(name)
+                return false if any linear in table.linear_types where linear.name == name
+                return true if struct_is_declared_affine(table, name)
+                for row in 0..<table.struct_field_owner.count |table|:
+                    return true if struct_field_row_of(table, row, name) and affine_frees_itself(affine_field_owner(table.struct_field_type_id[row], table), table, depth + 1)
+                false
+
+        # The struct that a field of the interned type `type_id` holds, itself or in an optional.
+        def affine_field_owner(type_id: u32, table: SymbolTable&) -> sview:
+            can Abort.Panic:
+                held: u32 = interned_elem(type_id, 0, table) if interned_kind(type_id, table) == SemTypeKind.Optional else type_id
+                interned_name(held, table) if interned_kind(held, table) == SemTypeKind.Named else ""
+
+        # Whether `body` gives away what `pattern` names, or a part of it: `kept: kept` and
+        # `Kept(memory: memory, _): taken(move memory)`.
+        def affine_body_takes(body: darray[Ast::Stmt], pattern: Ast::Pattern) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                whole: sview = match pattern:
+                    Pattern.Binding(name) | Pattern.As(name, _): name
+                    _: ""
+                return true if whole != "" and affine_arm_name(body) == whole
+                named: mutable darray[sview] = []
+                pattern_bound_names(pattern, named)
+                owned: darray[bool] = [true for _ in named]
+                none: darray[sview] = []
+                taken: mutable darray[sview] = []
+                one_shot_moved_captures(body, none, named, owned, taken)
+                taken.count > 0
+
+        # An owner that a `match` only looks at still frees its value where its scope ends. An arm
+        # that gave the value away would leave it with two owners.
+        def check_affine_taken(scrutinee: Ast::Expr, arms: darray[Ast::MatchArm], names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                owner: sview @source = affine_owner_in_place(scrutinee, names, types, elems, table)
+                return if owner == "" or not (any arm in arms where affine_body_takes(arm.body, arm.pattern))
+                table <- push_affine_projection_move(scrutinee, owner, "match", "", table)
+
+        # So does one that a condition looks at: `if held is kept:`, also as one of several conditions.
+        def check_affine_found_taken(condition: Ast::Expr, body: darray[Ast::Stmt], names: darray[sview]&, types: darray[sview @source]&, elems: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match condition:
+                    Expr.Paren(inner, _):
+                        table <- check_affine_found_taken(inner, body, names, types, elems, table)
+                    Expr.Binary(left, TokenKind.And, right, _):
+                        table <- check_affine_found_taken(left, body, names, types, elems, table)
+                        table <- check_affine_found_taken(right, body, names, types, elems, table)
+                    Expr.Binary(operand, TokenKind.Is, Expr.Ident(name, _), _):
+                        owner: sview @source = affine_owner_in_place(operand, names, types, elems, table)
+                        table <- push_affine_projection_move(operand, owner, "is", "", table) if owner != "" and affine_body_takes(body, Ast::Pattern.Binding(name))
+                    _:
+                        pass
+
+        # The type of the owner that `value` gives a new local, or 0. A block gives the value it
+        # ends in; the branches of a conditional agree, so the first one with a type tells.
+        def affine_given_type_id(value: Ast::Expr, current_module: sview @source, function_line: Ast::Pos, annotations: darray[Ast::EnumAnnotation]&, names: darray[sview]&, local_types: darray[sview @source]&, local_type_ids: darray[u32]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                known: u32 = affine_call_argument_type_id(value, current_module, function_line, annotations, names, local_types, local_type_ids, table)
+                return known if known != 0
+                match value:
+                    # `Slot.Full(token)` and `Slot.Empty` are values of the enum `Slot`.
+                    Expr.Call(Expr.Field(_, _, _), _, _, _) | Expr.Call(Expr.Scope(_, _, _), _, _, _) | Expr.Field(_, _, _) | Expr.Scope(_, _, _):
+                        return affine_variant_type_id(value, current_module, function_line, annotations, table)
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Block(_, inner, _, _):
+                        return affine_given_type_id(inner, current_module, function_line, annotations, names, local_types, local_type_ids, table)
+                    Expr.If(_, chosen, otherwise, _):
+                        first: u32 = affine_given_type_id(chosen, current_module, function_line, annotations, names, local_types, local_type_ids, table)
+                        return first if first != 0
+                        return affine_given_type_id(otherwise, current_module, function_line, annotations, names, local_types, local_type_ids, table)
+                    # An arm that gives the call's own result gives what the call returns.
+                    Expr.Catch(guarded, arms, _) if affine_gives_result(arms, table):
+                        return affine_given_type_id(guarded, current_module, function_line, annotations, names, local_types, local_type_ids, table)
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                        for arm in arms |table|:
+                            given: u32 = affine_given_type_id(affine_arm_value(arm.body), current_module, function_line, annotations, names, local_types, local_type_ids, table)
+                            return given if given != 0
+                    _:
+                        pass
+                return 0
+
+        # The type of the enum whose variant `value` is, or 0.
+        def affine_variant_type_id(value: Ast::Expr, current_module: sview @source, function_line: Ast::Pos, annotations: darray[Ast::EnumAnnotation]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                variant: Ast::Expr = callee if value is Expr.Call(callee, _, _, _) else value
+                return 0 if affine_named_variant(variant, table).variant == ""
+                return match variant:
+                    Expr.Field(owner, _, position) | Expr.Scope(owner, _, position):
+                        affine_call_type_expression_type_id(owner, current_module, position, function_line, annotations, 0, table)
+                    _: 0
+
+        # Whether a value of type `type_id` must itself be used up. A reference borrows one, and
+        # an optional is followed by the value it may hold.
+        def affine_owes_use(type_id: u32, linear_types: darray[LinearDeclaration]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return false if linear_types.count == 0 or type_id == 0 or interned_kind(type_id, table) == SemTypeKind.Ref
+                return affine_optional_value(type_id, table) == 0 and affine_type_is_linear(type_id, linear_types, table)
+
+        # Follows the local `name`, which owes a use, to the end of its scope.
+        def affine_follow_inferred_owner(name: sview, declared: Ast::Pos, in_scope: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.affine_consumers.inferred <- table.affine_consumers.inferred.push(InferredOwner{name: name, declared: declared})
+                in_scope.push(name) if not affine_has_parts(name, table) and not affine_is_part(name, table)
+
+        # Records that the arm `body` gives its last call's result to whoever asked for the
+        # `match` value, so the result is not discarded.
+        def affine_note_given(body: darray[Ast::Stmt], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if body.count == 0
+                match body[body.count - 1]:
+                    Stmt.Expr(_, position):
+                        table.affine_consumers.given <- table.affine_consumers.given.push(position)
+                    _:
+                        pass
+
+        # The struct of the owner that `value` gives a new local without a written type, or "". The
+        # local is then held to what a written type would hold it to.
+        def affine_unwritten_owner(value: Ast::Expr, names: darray[sview]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Block(_, inner, _, _) | Expr.GetElse(inner, _, _):
+                        affine_unwritten_owner(inner, names, types, table)
+                    Expr.Move(Expr.Ident(moved, _), _):
+                        affine_named_owner(local_type_of(names, types, moved), table)
+                    Expr.Construct(head, _, _):
+                        affine_named_owner(affine_type_head(head, table), table)
+                    Expr.Call(Expr.Ident(function, _), _, _, _):
+                        "" if (any name in names where name == function) else affine_returned_owner(function, table)
+                    Expr.Call(Expr.Scope(_, function, _), _, _, _) | Expr.Call(Expr.Field(_, function, _), _, _, _):
+                        affine_returned_owner(function, table)
+                    Expr.If(_, chosen, otherwise, _):
+                        given: sview @source = affine_unwritten_owner(chosen, names, types, table)
+                        given if given != "" else affine_unwritten_owner(otherwise, names, types, table)
+                    Expr.Match(_, arms, _):
+                        affine_owner_of_arms(arms, names, types, table)
+                    Expr.Catch(guarded, arms, _):
+                        given: sview @source = affine_unwritten_owner(guarded, names, types, table) if affine_gives_result(arms, table) else ""
+                        given if given != "" else affine_owner_of_arms(arms, names, types, table)
+                    _: ""
+
+        def affine_owner_of_arms(arms: darray[Ast::MatchArm], names: darray[sview]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |names, types, table|:
+                    given: sview @source = affine_unwritten_owner(affine_arm_value(arm.body), names, types, table)
+                    return given if given != ""
+                ""
+
+        def affine_named_owner(name: sview @source, table: mutable SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                name if name != "" and struct_is_affine(table, name) else ""
+
+        # The owner that every function called `function` returns, itself or in an optional, or "".
+        def affine_returned_owner(function: sview, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                owner: mutable sview @source = ""
+                next: mutable u32 = symbol_chain_head(table, function)
+                while next != SYMBOL_INDEX_ROW_NONE |owner, next, function, table|:
+                    row: usize = next.usize()
+                    next <- table.symbol_name_next[row]
+                    continue if table.symbols[row].name != function or table.symbols[row].kind != SymbolKind.Func
+                    returned: u32 = table.symbols[row].return_type_id
+                    held: u32 = interned_elem(returned, 0, table) if interned_kind(returned, table) == SemTypeKind.Optional else returned
+                    return "" if interned_kind(held, table) == SemTypeKind.Ref
+                    found: sview @source = affine_named_owner(interned_name(held, table), table)
+                    return "" if found == "" or (owner != "" and owner != found)
+                    owner <- found
+                owner
+
+        # Adds the local `name`, which holds a value of the struct `owner`, or of another type for "".
+        def affine_push_local(name: sview @source, owner: sview @source, names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                names.push(name)
+                types.push(owner)
+                elems.push("")
+                refs.push(false)
+
+        # Forgets the locals from `first` on, where their scope ends.
+        def affine_leave_scope(first: usize, names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&) -> void:
+            can Abort.Panic:
+                names.truncate(first)
+                types.truncate(first)
+                elems.truncate(first)
+                refs.truncate(first)
+
+        # `kept` of an arm `kept:` over `made()` owns what the call returned, itself or in an optional.
+        def affine_push_matched(scrutinee: Ast::Expr, pattern: Ast::Pattern, names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Pattern.Binding(name) | Pattern.As(name, _): affine_push_taken(name, scrutinee, names, types, elems, refs, table)
+                    _: pass
+
+        # So does `kept` in the body of `if made() is kept:`, also as one of several conditions.
+        def affine_push_found(condition: Ast::Expr, names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match condition:
+                    Expr.Paren(inner, _):
+                        affine_push_found(inner, names, types, elems, refs, table)
+                    Expr.Binary(left, TokenKind.And, right, _):
+                        affine_push_found(left, names, types, elems, refs, table)
+                        affine_push_found(right, names, types, elems, refs, table)
+                    Expr.Binary(operand, TokenKind.Is, Expr.Ident(name, _), _):
+                        affine_push_taken(name, operand, names, types, elems, refs, table)
+                    _:
+                        pass
+
+        # The local `name` for what a pattern finds in `operand`. Where `operand` is a place that
+        # keeps its owner, `name` only refers to it.
+        def affine_push_taken(name: sview @source, operand: Ast::Expr, names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                in_place: sview @source = affine_owner_in_place(operand, names, types, elems, table)
+                made: sview @source = affine_unwritten_owner(operand, names, types, table)
+                moved: sview @source = affine_projection_type(part, names, types, elems, table) if made == "" and operand is Expr.Move(part, _) else made
+                affine_push_local(name, in_place if in_place != "" else moved, names, types, elems, refs)
+                refs[refs.count - 1] <- in_place != ""
+
+        # The locals that `body` declares for the value it ends in.
+        def affine_push_declared(body: darray[Ast::Stmt], names: mutable darray[sview]&, types: mutable darray[sview @source]&, elems: mutable darray[sview @source]&, refs: mutable darray[bool]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in body |names, types, elems, refs, table|:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, _, _):
+                            names.push(name)
+                            types.push(affine_binding_type(type_expression, table))
+                            elems.push(affine_local_element(type_expression, table))
+                            refs.push(affine_annotation_is_ref(type_expression))
+                        Stmt.Assign(Expr.Ident(name, _), TokenKind.Assign, value, _):
+                            affine_push_local(name, affine_unwritten_owner(value, names, types, table), names, types, elems, refs)
+                        _:
+                            pass

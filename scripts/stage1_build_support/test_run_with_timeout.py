@@ -131,6 +131,18 @@ class RunWithTimeoutTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 23, result.stderr)
 
+    def test_a_slow_command_is_announced_and_goes_on(self) -> None:
+        def run(seconds: str) -> tuple[int, str]:
+            result = subprocess.run(
+                [sys.executable, str(RUNNER), "--say-after", "0.5", "still running", "20", "--",
+                 sys.executable, "-c", f"import time; time.sleep({seconds}); raise SystemExit(23)"],
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+            return result.returncode, result.stderr
+
+        self.assertEqual(run("2"), (23, "still running\n"))
+        self.assertEqual(run("0"), (23, ""))
+
     def test_missing_command_is_distinct(self) -> None:
         result = subprocess.run(
             [sys.executable, str(RUNNER), "2", "--", str(Path(tempfile.gettempdir()) / "not-a-command")],
@@ -144,12 +156,12 @@ class RunWithTimeoutTests(unittest.TestCase):
     def test_stage1_seed_entrypoint_takes_the_deadline_of_its_caches(self) -> None:
         entrypoint = (ROOT / "scripts" / "elisac_stage1.sh").read_text(encoding="utf-8")
         self.assertIn('"$ROOT/scripts/stage1_build_support/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG"', entrypoint)
-        self.assertIn('"$ROOT/scripts/run_with_timeout.py" "$1" --', entrypoint)
+        self.assertIn('seed_until_complete 3600 "$seed_expected" "$@"', entrypoint)
         self.assertIn('ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0', entrypoint)
 
 
 class StageOneSeedDeadlineTests(unittest.TestCase):
-    """A seed after edits gets five seconds; a seed from cold caches gets the hour."""
+    """A seed after edits should take five seconds; a seed from cold caches may take the hour."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -205,10 +217,10 @@ class StageOneSeedDeadlineTests(unittest.TestCase):
         os.environ["ELISA_STAGE1_SEED_BOOTSTRAP_KIND"] = "stage1"
         self.assertEqual(self.cold_reason(), "a stage1 bootstrap keeps no seed caches")
 
-    def test_a_seed_without_checkpoints_is_cold(self) -> None:
+    def test_a_seed_without_checkpoints_is_warm(self) -> None:
         self.record_seed()
         os.environ["ELISACORE_ANALYSIS_BOOTSTRAP"] = "0"
-        self.assertEqual(self.cold_reason(), "the bootstrap compiler saves no checkpoints to resume from")
+        self.assertIsNone(self.cold_reason())
 
     def test_a_lost_proof_cache_is_cold(self) -> None:
         self.record_seed()

@@ -11,5 +11,8 @@ if bash "$ROOT/scripts/elisac_stage1.sh" -O0 -emit obj -o "$WORK/rejected.o" "$R
     echo "fieldless rethrow smoke FAIL: incompatible family accepted" >&2
     exit 1
 fi
-rg -q 'cannot propagate|cannot raise|not.*error|incompatible' "$WORK/rejected.log"
+rg -Fq 'raise expects Second, got First' "$WORK/rejected.log" || {
+    echo "fieldless rethrow smoke FAIL: refused in other words: $(cat "$WORK/rejected.log")" >&2
+    exit 1
+}
 echo "composite fieldless rethrow smoke OK"

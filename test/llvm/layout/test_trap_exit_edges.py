@@ -62,12 +62,16 @@ for name, (ir, want) in CASES.items():
         assert 'unreachable' not in module and '[ poison, %trap ]' in module, (name, module)
     print('PASS', name)
 
-# Connected, the function returns the same values on inputs that never trap.
+# Connected, the function returns the same values on inputs that never trap. Both are ARM code.
+if os.uname().machine not in ('arm64', 'aarch64'):
+    print('SKIP: running the connected function needs AArch64')
+    raise SystemExit(0)
+NATIVE = IR if os.uname().sysname == 'Darwin' else IR.replace('arm64-apple-darwin', 'aarch64-unknown-linux-gnu')
 with tempfile.TemporaryDirectory(prefix='trap-exit-edges-') as tmp:
     d = Path(tmp)
     bindir = Path(run([CONFIG, '--bindir']).stdout.strip())
-    (d / 'original.ll').write_text(IR)
-    (d / 'connected.ll').write_text(run_pass('trap-exit-edges', IR)[1].replace('@f(', '@g('))
+    (d / 'original.ll').write_text(NATIVE)
+    (d / 'connected.ll').write_text(run_pass('trap-exit-edges', NATIVE)[1].replace('@f(', '@g('))
     (d / 'main.c').write_text(r"""#include <stdint.h>
 extern uint64_t f(uint64_t, uint64_t *), g(uint64_t, uint64_t *);
 int main(void) {

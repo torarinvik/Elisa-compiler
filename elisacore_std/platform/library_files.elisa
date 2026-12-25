@@ -1,0 +1,121 @@
+include "../elisacore_fileio.elisa"
+
+# What the file of a shared library looks like before the system opens it. The loaders of Linux and
+# FreeBSD map the segments of a file that was cut short, and the program dies at the first access
+# behind the end of the file. macOS refuses such a file, but only with a text of its own.
+# Windows' loader refuses it as well, so there every file is left to it.
+enum LibraryFile:
+    # Nothing speaks against it, or it can't be read by this path: the loader decides.
+    Openable
+    # It is empty, or doesn't begin like a library of this system.
+    Foreign
+    # It ends before all that its head names.
+    CutShort
+
+module LibraryFiles:
+    public:
+        static if ELISA_TARGET_OS_WINDOWS:
+            def at(_: cstr) -> LibraryFile:
+                LibraryFile.Openable
+        static else:
+            # What stands at PATH. A name without a folder is looked for by the loader in places of its own.
+            def at(path: cstr) -> LibraryFile:
+                return LibraryFile.Openable if not names_folder(path)
+                can Blocking.IO, Memory.Allocate, Memory.Release:
+                    stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else return LibraryFile.Openable
+                    defer block:
+                        _ = fclose(stream)
+                    # What has no end, such as a folder, is no library.
+                    return LibraryFile.Foreign if fseek(stream, 0, FILEIO_SEEK_END) != 0
+                    size: isize = ftell(stream)
+                    return LibraryFile.Foreign if size < 0 or size == Endless
+                    return judged(stream, size.u64())
+
+    private:
+        # The head of a file, or one of the records behind it.
+        const RecordSize: usize = 64
+        type Record = u8[RecordSize]
+        const Endless: isize = 9223372036854775807
+
+        def names_folder(path: cstr) -> bool:
+            any byte in path[:] where byte == '/'
+
+        # The number that COUNT bytes stand for from PLACE, the lowest first.
+        def number(record: Record&, place: usize, count: usize) -> u64:
+            requires count <= 8 and place + count <= RecordSize
+            for back in 0..<count |total: u64 = 0| -> total:
+                total <- total * 256 + record[place + count - 1 - back].u64()
+
+        # The same with the highest first.
+        def number_downwards(record: Record&, place: usize, count: usize) -> u64:
+            requires count <= 8 and place + count <= RecordSize
+            for at in 0..<count |total: u64 = 0| -> total:
+                total <- total * 256 + record[place + at].u64()
+
+        # Fill the first COUNT bytes of RECORD from PLACE in the file. False where it ends before.
+        def filled(stream: void&, place: u64, count: usize, record: mutable Record&) -> bool can[Blocking.IO]:
+            requires count <= RecordSize
+            return false if place > Endless.u64() or fseek(stream, place.isize(), FILEIO_SEEK_SET) != 0
+            fread((&record[0]).cast[mutable void&], 1, count, stream) == count
+
+        def ends_behind(place: u64, length: u64, size: u64) -> bool:
+            place > size or length > size - place
+
+        static if ELISA_TARGET_OS_MACOS:
+            const Magic: u64 = 4277009103
+            const UniversalMagic: u64 = 3405691582
+            const HeadSize: usize = 32
+            const PartSize: u64 = 20
+            # More kinds than there are. A class file of Java begins with the same mark and then a greater number.
+            const MostParts: u64 = 32
+            const Segment: u64 = 25
+
+            # A universal file holds a library for each kind of processor. Its head names them, the highest byte first.
+            def judged(stream: void&, size: u64) -> LibraryFile can[Blocking.IO]:
+                head: mutable Record = zeroed
+                return LibraryFile.Foreign if not filled(stream, 0, 8, &head)
+                return judged_part(stream, 0, size) if number(&head, 0, 4) == Magic
+                parts: u64 = number_downwards(&head, 4, 4)
+                # The form with places of 64 bits has the next number for its mark. The loader knows what it takes.
+                return LibraryFile.Openable if number_downwards(&head, 0, 4) == UniversalMagic + 1
+                return LibraryFile.Foreign if number_downwards(&head, 0, 4) != UniversalMagic or parts > MostParts
+                for part in 0..<parts |head|:
+                    return LibraryFile.CutShort if not filled(stream, 8 + part * PartSize, PartSize.usize(), &head)
+                    return LibraryFile.CutShort if ends_behind(number_downwards(&head, 8, 4), number_downwards(&head, 12, 4), size)
+                LibraryFile.Openable
+
+            # The commands behind the head of a library name its segments. SIZE is what the file holds from FIRST.
+            def judged_part(stream: void&, first: u64, size: u64) -> LibraryFile can[Blocking.IO]:
+                record: mutable Record = zeroed
+                return LibraryFile.CutShort if not filled(stream, first, HeadSize, &record)
+                commands, length = (number(&record, 16, 4), number(&record, 20, 4))
+                return LibraryFile.CutShort if ends_behind(HeadSize.u64(), length, size)
+                for _ in 0..<commands |record, place: u64 = HeadSize.u64()|:
+                    # The last command may be shorter than a record, and the file end right behind it.
+                    return LibraryFile.CutShort if not filled(stream, first + place, 8, &record)
+                    kind, taken = (number(&record, 0, 4), number(&record, 4, 4))
+                    # A command that takes no room is for the loader to refuse.
+                    return LibraryFile.Openable if taken < 8
+                    if kind == Segment:
+                        return LibraryFile.CutShort if not filled(stream, first + place, 56, &record)
+                        return LibraryFile.CutShort if ends_behind(number(&record, 40, 8), number(&record, 48, 8), size)
+                    place <- place + taken
+                LibraryFile.Openable
+        static elif not ELISA_TARGET_OS_WINDOWS:
+            # The mark of ELF, for words of 64 bits with the lowest byte first.
+            const Magic: u64 = 1179403647
+            const Words: u64 = 258
+            const HeadSize: usize = 64
+            const SegmentSize: u64 = 56
+
+            # A table behind the head names the segments, one record each.
+            def judged(stream: void&, size: u64) -> LibraryFile can[Blocking.IO]:
+                record: mutable Record = zeroed
+                return LibraryFile.Foreign if not filled(stream, 0, 6, &record) or number(&record, 0, 4) != Magic or number(&record, 4, 2) != Words
+                return LibraryFile.CutShort if not filled(stream, 0, HeadSize, &record)
+                table, segments = (number(&record, 32, 8), number(&record, 56, 2))
+                return LibraryFile.CutShort if ends_behind(table, segments * SegmentSize, size)
+                for segment in 0..<segments |record|:
+                    return LibraryFile.CutShort if not filled(stream, table + segment * SegmentSize, SegmentSize.usize(), &record)
+                    return LibraryFile.CutShort if ends_behind(number(&record, 8, 8), number(&record, 32, 8), size)
+                LibraryFile.Openable

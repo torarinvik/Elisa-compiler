@@ -15,9 +15,19 @@ def doubled_by_plugin(path: cstr, value: i64) -> i64 error[LibraryError] can[Sha
     double(value)
 ```
 
-- `SharedLibraries::open(path)` raises `LibraryError.NotOpened` when there is no such
-  file or it is not a library for this machine. Every symbol is resolved when the library
-  opens, so a missing dependency fails here and not at a later call.
+- `SharedLibraries::open(path)` says why it could not open the library:
+  - `LibraryError.NotOpened`: there is no such file, it is for another machine, or something
+    that it needs is missing. Every symbol is resolved when the library opens, so a missing
+    dependency fails here and not at a later call.
+  - `LibraryError.NotALibrary`: the file is empty or no library of this system.
+  - `LibraryError.CutShort`: the file ends before all that its head names, as after a copy
+    that was broken off. The loaders of Linux and FreeBSD would open such a file, and the
+    program would die at the first access behind its end.
+
+  The last two are found by reading the head of the file before the loader gets it, on macOS,
+  Linux and FreeBSD. A name without a folder, such as `libc.so.6`, is left to the loader,
+  which looks for it in places of its own. A file that changes while it is opened is not
+  noticed.
 - `SharedLibraries::address(library, name)` gives a symbol's address and
   `SharedLibraries::function[F](library, name)` the same address as a value of the
   function type `F`. Both raise `LibraryError.MissingSymbol` when the library exports no
@@ -31,3 +41,6 @@ as in C, a mismatch is undefined behaviour, which is why `function` needs
 the process: the effect `SharedLibrary.Load`, which callers see. The module exists on
 macOS, Linux and FreeBSD (`dlopen`) and on Windows (`LoadLibraryA`); a WebAssembly
 target has no definition of it.
+
+Checked by `shared_library_smoke.sh` and `library_files_smoke.sh` in
+`test/parity/runtime_library/runtime_object_and_profiler`.

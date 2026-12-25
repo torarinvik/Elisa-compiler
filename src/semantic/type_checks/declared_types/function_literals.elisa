@@ -1,0 +1,124 @@
+"""
+A function literal has the type of the place it is given for: `apply(fn(value) => change(value),
+&kept)` lends `value` for reading where `apply` takes a `fn(i64&) -> void`, so the literal may not
+write through it, and it may not fail where the place names no error.
+"""
+extend Semantic:
+    private:
+        def is_function_literal(value: Ast::Expr) -> bool:
+            match value:
+                Ast::Expr.Lambda(_, _, _): true
+                Ast::Expr.Paren(inner, _): is_function_literal(inner)
+                Ast::Expr.If(_, then_value, else_value, _): is_function_literal(then_value) or is_function_literal(else_value)
+                Ast::Expr.Array(elements, _): any element in elements where is_function_literal(element)
+                _: false
+
+        # Whether EXPRESSION gives a function literal a place: its type is then needed before the
+        # literal is walked.
+        def gives_function_literal(expression: Ast::Expr) -> bool:
+            match expression:
+                Ast::Expr.Call(_, arguments, _, _): any argument in arguments where is_function_literal(argument)
+                Ast::Expr.Construct(_, fields, _): any field in fields where is_function_literal(field.value)
+                _: false
+
+        # The local that parameter POSITION of the literal written at LITERAL_POS makes. Only what
+        # is lent to it is known.
+        def literal_parameter_local(name: sview @source, position: usize, literal_pos: Ast::Pos, table: SymbolTable&) -> ViewArgumentLocal:
+            can Memory.Allocate, Abort.Panic:
+                unknown: ViewArgumentLocal = unknown_view_argument_local(name)
+                place: u32 = get table.assignment_types.function_types.literals.get(literal_pos.offset) else return unknown
+                parameter: u32 = assignment_type_part(place, position, table)
+                described: AssignmentType = assignment_type_at(parameter, table)
+                is_lent: bool = position + 1 < assignment_type_at(place, table).parts_count and not described.writable and described.kind in {AssignmentTypeKind.Reference, AssignmentTypeKind.View}
+                return ViewArgumentLocal{..unknown, assignment_type: parameter, is_parameter: true, of_literal: true} if is_lent
+                unknown
+
+        # Gives the literal of PARAMETERS and BODY, written at LITERAL_POS and given at POS, the type
+        # of the place DESTINATION, and finds the error it raises that the place does not name.
+        def find_literal_clash(parameters: darray[sview @source] @source, body: darray[Ast::Stmt] @source, literal_pos: Ast::Pos, destination: u32, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                place: u32 = bare_assignment_type(destination, table)
+                described: AssignmentType = assignment_type_at(place, table)
+                return TypeClash{} if described.kind != AssignmentTypeKind.Function or described.parts_count != parameters.count + 1
+                table.assignment_types.function_types.literals <- table.assignment_types.function_types.literals.put(literal_pos.offset, place)
+                return TypeClash{} if body.count != 1
+                value: Ast::Expr = match body[0]:
+                    Ast::Stmt.Return(returned, _): get returned else (Ast::Expr.Absent)
+                    Ast::Stmt.Expr(expression, _): expression
+                    _: Ast::Expr.Absent
+                inner: mutable darray[ViewArgumentLocal] = locals.clone()
+                for position in 0..<parameters.count |inner, table|:
+                    inner.push(literal_parameter_local(parameters[position], position, literal_pos, table))
+                # A `try` in the literal hands the failure on to its caller.
+                given: u32 = unhandled_assignment_type(value, inner, globals, table) can Global{Read,Write}
+                result: u32 = assignment_type_part(place, parameters.count, table)
+                return TypeClash{} if not raises_other_errors(result, given, table)
+                parts: mutable darray[u32] = [assignment_type_part(place, position, table) for position in 0..<parameters.count]
+                parts.push(error_union_assignment_type(without_errors(result, table), (assignment_type_at(given, table).name, assignment_type_at(given, table).module), table))
+                no_effects: darray[sview @source] = []
+                TypeClash{source: intern_function_type(parts, no_effects, "", table), destination: destination, pos: pos}
+
+        # Whether writing to PLACE writes through what was lent to a function literal for reading: a
+        # path from one of its parameters, past no reference that may be written through.
+        def writes_lent_value(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Ast::Expr.Paren(inner, _):
+                        writes_lent_value(inner, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Ident(name, _):
+                        bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                        bound.found and bound.place.of_literal
+                    Ast::Expr.Field(object, _, _) | Ast::Expr.Index(object, _, _):
+                        held: u32 = assignment_value_type(object, locals, globals, table) can Global{Read,Write}
+                        return false if assignment_type_at(held, table).writable
+                        writes_lent_value(object, locals, globals, table) can Global{Read,Write}
+                    _:
+                        false
+
+        # Refuses the assignment to TARGET in a function literal that only reads what it is lent. A
+        # view may be given another one; its elements may not be written.
+        def check_lent_target(target: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any local in locals where local.of_literal)
+                name: sview @source = ident_name_of(target)
+                pos: Ast::Pos = Ast::expr_pos(target)
+                if name != "":
+                    lent: u32 = view_argument_binding(name, locals, globals).place.assignment_type
+                    return if assignment_type_kind(lent, table) != AssignmentTypeKind.Reference
+                writes: bool = writes_lent_value(target, locals, globals, table) can Global{Read,Write}
+                return if not writes or is_already_refused_at(pos, table)
+                kind: DiagnosticKind = DiagnosticKind.AssignThroughReadonlyRef if name != "" else DiagnosticKind.ReadonlyRefPathMutation
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: kind, name: name, pos: pos, line: pos.line, expected: "", actual: ""})
+
+        # Refuses `RECEIVER.METHOD(..)` in a function literal where METHOD changes an array that the
+        # literal is lent for reading.
+        def check_lent_container(receiver: Ast::Expr, method: sview @source, receiver_type: u32, position: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any local in locals where local.of_literal) or assignment_type_kind(receiver_type, table) != AssignmentTypeKind.Collection
+                return if not (method == "reserve" or is_container_mutator(method))
+                writes: bool = writes_lent_value(receiver, locals, globals, table) can Global{Read,Write}
+                return if not writes or is_already_refused_at(position, table)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DarrayPushImmutableReceiver, name: method, pos: position, line: position.line, expected: "", actual: ""})
+
+        # Refuses each of GIVEN that hands on what a function literal is lent for reading, where the
+        # function at ROW writes through its parameter.
+        def check_handed_on(row: u32, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any local in locals where local.of_literal)
+                declared: FunctionParameters = table.assignment_types.function_parameters[row.usize()]
+                for position in 0..<given.values.count |table|:
+                    number: usize = position if given.labels[position] == "" else labelled_parameter(declared.parameters, given.labels[position])
+                    continue if number >= declared.parameters.count
+                    parameter: u32 = lent_parameter_type(written_parameter_type(declared, number, type_arguments, table), declared, number, table)
+                    expected: AssignmentType = assignment_type_at(present_assignment_type(parameter, table), table)
+                    continue if not expected.writable or expected.kind != AssignmentTypeKind.Reference
+                    value: Ast::Expr = given.values[position]
+                    place: Ast::Expr = match value:
+                        Ast::Expr.Unary(TokenKind.Ampersand, borrowed, _): borrowed
+                        _: value
+                    writes: bool = writes_lent_value(place, locals, globals, table) can Global{Read,Write}
+                    pos: Ast::Pos = given_value_pos(value)
+                    continue if not writes or is_already_refused_at(pos, table)
+                    lent: u32 = given_assignment_type(value, locals, globals, table) can Global{Read,Write}
+                    rebind name: sview @source, table = module_qualified_name(declared.module, declared.function_name, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DestinationTypeMismatch, name: name, pos: pos, line: pos.line, expected: expected.spelling, actual: assignment_type_at(lent, table).spelling if lent != 0 else "a reference lent for reading", expected_count: number + 1, state_code: ValueDestination.Argument.u32()})

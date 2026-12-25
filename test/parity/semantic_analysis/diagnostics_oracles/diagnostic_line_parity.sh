@@ -117,6 +117,9 @@ WANTED_ELSEWHERE = {
     # every return of a value that a loop or a test took out of it.
     ("matched_storage_returns.pos.elisa", 52, "cannot return value: region dependency facts include"):
         'value backed by scope-owned region "scratch" escapes via return',
+    # An enum can have operators of its own. Stage1 says which one is missing and how to add it.
+    ("aggregate_operand.pos.elisa", 18, "operator requires numeric operands"):
+        "Shape has no *; give it one with",
 }
 
 def as_key(defect):

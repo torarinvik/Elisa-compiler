@@ -64,7 +64,10 @@ uint32_t elisa_profile_region_layout_negotiate(uint32_t version) {
 
 void elisa_profile_region_layout_v1(uintptr_t arena, size_t region, uintptr_t header, uintptr_t data, size_t capacity) {
     (void)arena; (void)region; (void)capacity;
-    if (block_of(header) != NULL) return;
+    struct block *known = block_of(header);
+    if (known != NULL && known->releases == 0) return;
+    /* What was given back is kept, so only a block in a frame that has ended has its address again. */
+    if (known != NULL) known->header = 0;
     if (block_count == LARGEST_COUNT) abort();
     blocks[block_count++] = (struct block){header, (unsigned char *)data, 0};
 }

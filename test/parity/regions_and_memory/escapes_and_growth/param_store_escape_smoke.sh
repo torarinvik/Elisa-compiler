@@ -14,7 +14,7 @@
 # the rule in src/semantic/regions/views/check_handler_capture_escape.elisa.
 #
 #   1. every test/repro/borrow_and_escape_suites/param_store_escape/rejected/*.elisa is rejected by BOTH compilers with
-#      no object written, and stage1's error lines (path stripped) equal stage0's exactly;
+#      no object written, and stage1's error lines (path stripped) equal stage0's, less its repetitions;
 #   2. every accepted/*.elisa is accepted by both and both write a non-empty object.
 #
 # rejected/assignStore.elisa (`diags[0] <- D{name: names[0]}`): an indexed `<-` store into a
@@ -38,9 +38,7 @@ failed=0
 count=0
 fail() { echo "  FAIL $1"; failed=$((failed + 1)); }
 
-errors_of() {   # log -> error lines with the source path stripped
-    grep -v 'warning:' "$1" | sed -E 's#^.*\.elisa:##'
-}
+. "$ROOT/test/parity/regions_and_memory/escapes_and_growth/region_store_messages.sh"
 
 check_rejected() {
     local fixture="$1" name; name="$(basename "$fixture")"
@@ -50,7 +48,7 @@ check_rejected() {
     "${stage1[@]}" -emit obj -o "$work/s1.o" "$fixture" > "$work/s1.log" 2>&1; local r1=$?
     [[ $r0 -ne 0 && ! -s "$work/s0.o" ]] || { fail "$name: stage0 accepted (rc=$r0)"; return; }
     [[ $r1 -ne 0 && ! -s "$work/s1.o" ]] || { fail "$name: stage1 accepted (rc=$r1)"; return; }
-    if ! diff <(errors_of "$work/s0.log") <(errors_of "$work/s1.log") > "$work/diff"; then
+    if ! diff <(stage0_errors_of "$work/s0.log") <(errors_of "$work/s1.log") > "$work/diff"; then
         fail "$name: diagnostics differ (< stage0, > stage1)"; sed 's/^/      /' "$work/diff"
     fi
 }

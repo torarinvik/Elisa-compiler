@@ -67,9 +67,25 @@ else
   echo "missing SHA-256 tool (sha256sum or shasum)" >&2
   exit 2
 fi
+# The processor the object is built for: the one ELISACORE_TARGET_CPU names, else this machine's
+# own, with everything it can do. The compiler chooses the same way.
+runtime_processor() {
+  local requested="${ELISACORE_TARGET_CPU:-}"
+  case "$requested" in
+    ''|[Nn][Aa][Tt][Ii][Vv][Ee]|[Hh][Oo][Ss][Tt]) ;;
+    *) printf 'named %s\n' "$requested"; return ;;
+  esac
+  case "$ELISA_HOST_OS" in
+    Darwin) printf 'host %s\n' "$(sysctl -n machdep.cpu.brand_string)" ;;
+    # The first processor's lines, up to the empty one, without those that change while it runs.
+    Linux) awk -F '[ \t]*:[ \t]*' '/^$/ { exit } $1 ~ /^(model name|flags|Features|CPU (implementer|variant|part))$/ { print "host", $1, $2 }' /proc/cpuinfo ;;
+    *) printf 'host %s\n' "${PROCESSOR_IDENTIFIER:-unknown}" ;;
+  esac
+}
 runtime_input_digest() {
-  local product_digest
+  local product_digest processor
   product_digest="$(runtime_object_digest "$PRODUCT")" || return
+  processor="$(runtime_processor)" || return
   # Conservatively cover the entire runtime source tree, including interfaces.
   # Content and path hashing detects edited, added, deleted, and backdated
   # includes; the tiny entrypoint's mtime cannot establish runtime freshness.
@@ -87,6 +103,8 @@ runtime_input_digest() {
     # And the target: an object stamped under other host flags must not count as fresh.
     printf 'host-flags linux=%s windows=%s x86_64=%s\n' "${ELISA_HOST_LINUX:-}" "${ELISA_HOST_WINDOWS:-}" "${ELISA_HOST_X86_64:-}"
     printf 'position-independent %s\n' "${ELISA_STAGE1_PIC:-}"
+    # And the processor: its instructions may stop a program on another one.
+    printf 'triple %s\nprocessor %s\n' "${ELISA_STAGE1_TRIPLE:-}" "$processor"
   } | LC_ALL=C sort | "${HASH_COMMAND[@]}" | awk '{print $1}'
 }
 runtime_object_digest() {

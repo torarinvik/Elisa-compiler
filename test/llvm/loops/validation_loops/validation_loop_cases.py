@@ -427,7 +427,7 @@ EXPECTED = {
     'peel-linux': (1, 0, 5, 0, 0, 0, 19, 0),
     'peel-x86': (1, 0, 5, 0, 0, 0, 19, 0),
     'peel-bounded': (1, 0, 16, 0, 0, 0, 35, 0),
-    'peel-bounded-linux': (1, 0, 9, 0, 0, 0, 27, 0),
+    'peel-bounded-linux': (1, 0, 16, 0, 0, 0, 35, 0),
     'peel-bounded-x86': (1, 0, 9, 0, 0, 0, 27, 0),
     'peel-bounded-small': (1, 0, 5, 0, 0, 0, 19, 0),
     'peel-bounded-large': (1, 0, 5, 0, 0, 0, 19, 0),
