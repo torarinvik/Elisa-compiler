@@ -39,6 +39,7 @@
 #                            SDKROOT for its children, so the recorded linker probe would
 #                            depend on who ran the compiler.
 #   ELISA_NPROC              online CPU count
+#   ELISA_FAST_CORES         fast cores of an Apple processor, else half the CPU count
 #   elisa_export_host_predicates  exports ELISA_HOST_LINUX / ELISA_HOST_WINDOWS / ELISA_HOST_X86_64,
 #                            the flags the self-hosted compiler reads its target predicates from
 #   elisa_archive_objects OUT OBJ...  Windows' stand-in for a relocatable (-r) merge
@@ -220,6 +221,9 @@ fi
 export ELISA_TOOL_PYTHON
 
 export ELISA_NPROC="${ELISA_NPROC:-$( (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4) )}"
+# The cores for work that decides how long a build takes: the fast ones where the system tells them
+# (macOS on Apple silicon), else half of what `nproc` counts.
+export ELISA_FAST_CORES="${ELISA_FAST_CORES:-$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo $(( ELISA_NPROC > 1 ? ELISA_NPROC / 2 : 1 )) )}"
 fi
 
 # macOS system Python can add linker settings before running the script.

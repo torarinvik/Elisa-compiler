@@ -22,7 +22,8 @@
 #   ELISA_STAGE1_SEED_OPT_LEVEL   optimisation of the product (default -O2: as fast to rebuild as
 #                                 -O1 once the partition cache is warm, and its product compiles
 #                                 about 3% faster; -O3 makes each rebuild take minutes)
-#   ELISA_STAGE1_JOBS             object emission processes (default half the cores)
+#   ELISA_STAGE1_JOBS             object emission processes (default ELISA_FAST_CORES: the fast
+#                                 cores of an Apple processor, else half the cores)
 #   ELISA_STAGE1_PARTITION_OPTIMIZE  1 (default) optimises each emission process's functions
 #                                 there, a faster build of a slightly slower product; 0
 #                                 optimises the whole module first, as a seed does
@@ -193,7 +194,7 @@ ELISA_STAGE1_SEED_BOOTSTRAP_KIND=stage1 \
 ELISA_STAGE1_SEED_RUNTIME_OBJ="$runtime" \
 ELISA_STAGE1_SEED_RUNTIME_SHA256="$(file_sha256 "$runtime")" \
 ELISA_STAGE1_SEED_OPT_LEVEL="${ELISA_STAGE1_SEED_OPT_LEVEL:--O2}" \
-ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-$(( ELISA_NPROC > 1 ? ELISA_NPROC / 2 : 1 ))}" \
+ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-$ELISA_FAST_CORES}" \
 ELISA_STAGE1_PARTITION_OPTIMIZE="${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" \
   bash "$ROOT/scripts/elisac_stage1.sh" --seed || status=$?
 (( status == 0 )) || exit "$status"

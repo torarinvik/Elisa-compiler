@@ -97,6 +97,22 @@ generation_line="$(grep -n 'llvm-ir-generation' "$work/1/phases" | head -1 | cut
 [ -n "$check_line" ] && [ -n "$generation_line" ] || fail "a phase is missing: $(cat "$work/1/phases")"
 [ "$check_line" -lt "$generation_line" ] || fail "the messages of the code generator came before the check's"
 
+# The parts of the check take turns where fewer may run at once than there are, and the small checks
+# share the threads: neither number may show. A setting that is no number counts as none.
+for program in warned refused; do
+    compiled 1 "$program" -emit obj -O2
+    for part in status messages output; do mv "$work/1/$part" "$work/0/$part"; done
+    for share in PARTS=0 PARTS=1 PARTS=2 PARTS=6 PARTS=7 PARTS=many THREADS=0 THREADS=1 THREADS=2; do
+        export "ELISA_STAGE1_CHECK_$share"
+        compiled 1 "$program" -emit obj -O2
+        unset "ELISA_STAGE1_CHECK_${share%=*}"
+        for part in status messages output; do
+            cmp -s "$work/0/$part" "$work/1/$part" || fail "$program with ELISA_STAGE1_CHECK_$share: the $part differs"
+        done
+        if grep "part_out_of_turn" "$work/1/all" >&2; then fail "$program with ELISA_STAGE1_CHECK_$share: a place was lost"; fi
+    done
+done
+
 sleep 1
 if ps -A -o args= | grep -F "$work/" | grep -v grep; then fail "a process outlived its compile"; fi
 echo "check beside generation smoke OK"
