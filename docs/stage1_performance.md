@@ -439,15 +439,20 @@ lists it (`record_effect_template` and its neighbours), never by a plain `push`.
 The checks of `try`, of `catch` and of errors nobody handles walk the chains of `AnnotationChains`, which also lists the
 module aliases. `check_try_fallible` collects the program's callables once, and each module adds only which of them it sees.
 
-Serial checks of three units of Elisa Learn on a Mac with other work on it, the least of three runs of each compiler in turn:
+Checks in one process on a Mac, three runs of each compiler in turn, which differ by less than 0.4 %. The memory is the
+footprint, which counts pages that the system has compressed; the resident size leaves them out and depends on what else runs:
 
-| Unit | Processor time | `check_try_fallible` | `parse` | Peak memory |
-|---|---|---|---|---|
-| networks | 18.6 -> 14.7 s | 2.50 -> 0.56 s | 2.20 -> 1.30 s | 3.46 -> 3.80 GB |
-| predictions | 8.9 -> 5.7 s | 1.98 -> 0.38 s | 1.17 -> 0.56 s | 2.15 -> 1.84 GB |
-| mixtures | 5.9 -> 4.2 s | 0.93 -> 0.20 s | 0.55 -> 0.34 s | 1.30 -> 1.20 GB |
+| Source | Thousand million instructions | Highest footprint |
+|---|---|---|
+| Elisa Learn, networks | 177.3 -> 143.0 | 5.17 -> 4.73 GB |
+| Elisa Learn, mixtures | 46.1 -> 37.9 | 1.28 -> 1.18 GB |
+| Elisa Learn, credit | 25.6 -> 21.9 | 0.92 -> 0.85 GB |
+| Elisa Distributed, ridge_train | 15.2 -> 14.1 | 0.48 -> 0.44 GB |
+| Elisa Distributed, group | 8.0 -> 7.7 | 0.30 -> 0.29 GB |
+| the compiler | 469.1 -> 467.7 | 18.42 -> 18.46 GB |
 
-The compiler's own source takes as long as before. The messages are the same.
+In networks, `check_try_fallible` takes 5.7 instead of 19.7 thousand million, and the parser 17.6 instead of 26.3. The messages
+are the same.
 
 ### Parallel per-function checking: inventory and plan
 
