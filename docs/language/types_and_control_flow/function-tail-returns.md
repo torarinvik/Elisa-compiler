@@ -16,6 +16,21 @@ def absolute(x: i64) -> i64:
         x
 ```
 
+A final `static if` passes it into its branches too, `static elif` and `static else` among them.
+Only the branch that the target takes counts, so a `static if` without `static else` is no end of
+the function on a target that takes none of its branches:
+
+```elisa
+def line_end() -> sview:
+    static if ELISA_TARGET_OS_WINDOWS:
+        "\r\n"
+    static else:
+        "\n"
+```
+
+The bootstrap compiler wants a `return` in each branch there. A bare `static:` block runs at compile
+time and gives no value.
+
 This infers the returned value, not the signature's return type. Functions with
 no return annotation or `-> void` retain statement semantics. Non-final
 expressions, loop bodies, and generic scoped/deferred blocks are not implicit
