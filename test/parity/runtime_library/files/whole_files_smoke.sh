@@ -118,11 +118,13 @@ for command in replaced created; do
         held="$(cat "$place" 2>/dev/null || echo none)"
         earlier=old; [[ $command == created ]] && earlier=none
         case $status in
-            0) [[ $held == new ]] ;;
-            "$UNCERTAIN") uncertain=$((uncertain + 1)); [[ $held == new ]] ;;
-            "$UNWRITTEN") unwritten=$((unwritten + 1)); [[ $held == "$earlier" ]] ;;
-            *) false ;;
-        esac || fail "$command with call $failure failing ended with $status and left '$held'"
+            0) expected=new ;;
+            "$UNCERTAIN") uncertain=$((uncertain + 1)) expected=new ;;
+            "$UNWRITTEN") unwritten=$((unwritten + 1)) expected=$earlier ;;
+            *) expected= ;;
+        esac
+        [[ -n "$expected" && "$held" == "$expected" ]] \
+            || fail "$command with call $failure failing ended with $status and left '$held'"
         [[ -z "$(ls "$WORK/watched-files" | grep -vx file)" ]] || fail "$command with call $failure failing left a file behind"
     done
     # On macOS a refused flush is tried again with fsync, so failing once is not always failure.

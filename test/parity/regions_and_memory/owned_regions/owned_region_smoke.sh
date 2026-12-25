@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regions that change owner, and the values that live in them.
 #
-# A region returned with `return move r` leaves its local empty, so the free that the frame
+# A region that is moved into the holder a function returns leaves its local empty, so the free that the frame
 # still runs at its exit releases nothing that left with the move. Before, the frame freed the
 # region it had just handed over, and the caller kept a region whose blocks were already
 # released.
@@ -30,14 +30,20 @@ runs() {
 }
 
 runs returned_region 7 <<'PROGRAM'
-def make() -> Arena:
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def make() -> Holder:
     region kept(4096)
-    return move kept
+    values: darray[i64] @kept = [3, 4]
+    Holder{memory: move kept, values: move values}
 
 def main() -> i64:
-    memory: Arena = make()
-    destroy memory
-    7
+    holder: Holder = make()
+    total: i64 = holder.values[0] + holder.values[1]
+    destroy holder
+    total
 PROGRAM
 "$ELISAC" -O0 -emit llvm -o "$work/returned_region.ll" "$work/returned_region.elisa" > "$work/log" 2>&1 || fail "returned_region: no LLVM: $(head -1 "$work/log")"
 # The frame's own free of `kept` must come after the local was read for the caller and emptied.
