@@ -86,7 +86,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `effects/grants_and_permissions` | 14 | Effect grants in `can` blocks and signatures: an effect such as a panic needs a covering grant, function values carry effect rows, and permission declarations must be valid. |
 | `effects/unsafe_operations` | 13 | Strict-mode unsafe operations: unsafe calls and views, pointer arithmetic and pointer-erasing casts, fixed index ranges and atomic storage. |
 | `error_handling` | 0 | Error unions: declaring error sets, raising, catching and propagating errors with `try`. |
-| `error_handling/error_sets_and_catch` | 18 | Error sets and `catch` arms: what a call runs and may raise, which variants exist, whether a catch is exhaustive or names a variant outside the callee's set, and error-set parameters. |
+| `error_handling/error_sets_and_catch` | 20 | Error sets and `catch` arms: what a call runs and may raise, which variants exist, whether a catch is exhaustive or names a variant outside the callee's set, and error-set parameters. |
 | `error_handling/raise_and_try` | 14 | Raising and propagating errors: `raise` needs an error-union return, error-union results must be handled, `try` targets must be fallible, and removed fallback syntax is reported. |
 | `incremental` | 5 | Incremental re-checking: the portable per-function facts, option fingerprints and snapshot encoding that let unchanged function bodies reuse earlier semantic results. |
 | `infrastructure` | 7 | Shared plumbing for the semantic passes: the include list of the late checks, the loop-aware view of a file that checkers walk, phase timings, the compiler's build target and target predicates, and small name and type-name helpers. |
