@@ -19,10 +19,13 @@ export fn scale_values(values: mutable view[f32], factor: f32) -> void = scale
 Compile the object and its header, then link the object with the runtime:
 
 ```sh
-scripts/elisac_stage1.sh -emit obj -o views.o views.elisa
-scripts/elisac_stage1.sh -emit header -o views.h views.elisa
+scripts/elisac_stage1.sh -emit obj -o views.o -header views.h views.elisa
 clang caller.c views.o build/runtime/elisacore_runtime.o -o caller
 ```
+
+`-header FILE` checks the program once for both. `-emit header -o FILE` writes the same header
+without the object. A program that is refused, or that exports a type for which C has no form,
+gets neither.
 
 C compilers for Linux and the BSDs make programs that the system may load at any address,
 unless `-no-pie` asks for a fixed one; the object fits both. A shared library needs an object

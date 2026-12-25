@@ -456,6 +456,10 @@ stage1_cache_prepare() {
         index=$((index + 2))
         continue
         ;;
+      -header)
+        # The cache holds objects alone.
+        return 1
+        ;;
       -emit)
         (( emit_count += 1 ))
         (( index + 1 < count )) || return 1
