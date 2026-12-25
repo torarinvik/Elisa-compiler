@@ -109,6 +109,34 @@ match move holder:
 After `match move`, and when a call has just made the value, each arm owns what it matched. What
 the arm does not hand on is freed at its end, also when the arm raises or gives it no name.
 
+### An enum that holds a holder
+
+An enum of which a variant holds a holder is one itself, whether the variant holds it directly, in an
+optional or tuple, or in another struct or enum. It is moved and never copied, functions may take a
+reference to it, and it frees what its variant holds, where a variant without a holder has nothing
+to free:
+
+```
+enum Arrival:
+    Whole(owner: Holder)
+    Nothing
+
+match arrived():                                    # a call made it, so the arm owns it
+    Arrival.Whole(owner): keep(move owner)
+    Arrival.Nothing: pass
+
+match arrival:                                      # looks at it where it is
+    Arrival.Whole(owner): owner.values.count
+    Arrival.Nothing: 0
+```
+
+Each arm owns only what its own variant holds, under the names that the pattern gives, and what it
+leaves out, as in `Arrival.Whole(_)`, is freed with the arm. `arrived() is Arrival.Whole(owner)` is
+refused: were the value another variant, nothing would free it. Give the value a name first, or use
+`match`. A variant cannot hold an `owned region` itself. Put the region in a struct, and the struct in
+the variant. `destroy` takes such an enum by its name and not through a reference, which would be
+left without a value.
+
 ## Where a function builds its values
 
 A function builds each value in the region of whatever keeps it:

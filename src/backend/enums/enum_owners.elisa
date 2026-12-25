@@ -1,0 +1,96 @@
+# Stage1 backend — enums that hold an owner: a variant has a payload that owns a region, or that
+# holds such a value. Whoever holds the enum ends what its variant holds, and a variant without an
+# owner has nothing to end. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The local that stands for a payload while it is ended. No name of a program has a space.
+        const ENDED_PAYLOAD: sview = "ended payload"
+
+        const UNKEPT_VARIANT: sview = "this value belongs to nobody, so that what another variant of it owns would never end: use `match`, or give the value a name first"
+
+        # Refuses `made() is Arrival.Whole(owner)` where the check did not know the type of `made()`.
+        # The answer is whether OPERAND is such a value; TESTED is what it is tested for.
+        def refuse_unkept_variant(operand: Expr, tested: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if structs.annotations.owned_region_fields.count == 0 or tested is Expr.Ident(_, _) or not is_call_result(operand)
+            tested_type: ValueType = expression_type(operand, local_scope, fns, structs, generics)
+            held_type: ValueType = optional_payload_of(tested_type, structs) if tested_type.kind == TypeKind.Optional else tested_type
+            return false if not enum_owns_region(held_type, structs)
+            decline_with_reason(Ast::expr_pos(operand), UNKEPT_VARIANT, structs)
+            true
+
+        # Whether a variant of the enum VALUE_TYPE holds a value that owns a region: itself, or in an
+        # optional, a struct or another enum.
+        def enum_owns_region(value_type: ValueType, structs: StructTable&, depth: usize = 0) -> bool can[Abort.Panic]:
+            return false if value_type.kind != TypeKind.PayloadEnum or structs.annotations.owned_region_fields.count == 0 or depth > 64
+            slot: usize = value_type.bits.usize()
+            return false if slot >= structs.payload_enums.penum_variant_start.count
+            first: usize = structs.payload_enums.penum_variant_start[slot]
+            any variant in first..<first + structs.payload_enums.penum_variant_count[slot] where any payload in payload_types(variant, structs) where payload_owns_region(payload, structs, depth + 1)
+
+        # The types of what the variant in the row VARIANT holds.
+        def payload_types[@table](variant: usize, structs: StructTable& @table) -> view[ValueType] @table can[Abort.Panic]:
+            first: usize = structs.payload_enums.penum_field_type_start[variant]
+            structs.payload_enums.penum_field_types[first..<first + structs.payload_enums.penum_field_type_count[variant]]
+
+        def payload_owns_region(payload: ValueType, structs: StructTable&, depth: usize) -> bool can[Abort.Panic]:
+            match payload.kind:
+                TypeKind.Optional: payload_owns_region(optional_payload_of(payload, structs), structs, depth)
+                TypeKind.PayloadEnum: enum_owns_region(payload, structs, depth)
+                TypeKind.Struct: aggregate_owns_region(payload, structs, depth) or holds_optional_owner(payload, structs, depth)
+                _: false
+
+        # The variants of ENUMERATION that hold what ends with the enum.
+        def variants_with_owners(enumeration: ValueType, structs: StructTable&) -> darray[VariantWithFields] can[Abort.Panic, Memory.Allocate]:
+            [variant for variant in variants_with_fields(enumeration, structs) if any payload in payload_types(variant.slot, structs) where dies_with_its_scope(payload, structs)]
+
+        # The places of what ends with the variant in the row VARIANT, the last first, where its
+        # payloads are at ADDRESS.
+        def owner_places(variant: usize, address: LLVMValueRef, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> darray[(place: LLVMValueRef, value_type: ValueType)] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            layout: LLVMTypeRef = penum_field_tuple_type(variant, structs, ctx)
+            types: darray[ValueType] = [copied_type(payload) for payload in payload_types(variant, structs)]
+            while remaining > 0 |remaining: usize = types.count, places: darray[(place: LLVMValueRef, value_type: ValueType)] = []| -> places:
+                remaining <- remaining - 1
+                places.push((LLVMBuildStructGEP2(builder, layout, address, remaining.u32(), "enum.owner.place"), copied_type(types[remaining]))) if dies_with_its_scope(types[remaining], structs)
+
+        # The address of the payloads of the enum VALUE, which is stored for them to have one.
+        def stored_payloads(value: LLVMValueRef, enumeration: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            layout: LLVMTypeRef = llvm_type_of(enumeration, structs, ctx)
+            slot: LLVMValueRef = build_entry_alloca(builder, layout, "enum.owner")
+            _ = LLVMBuildStore(builder, value, slot)
+            LLVMBuildStructGEP2(builder, layout, slot, 1, "enum.owner.payloads")
+
+        # Goes on in a block of its own where the enum VALUE is VARIANT. The answer is the block after it.
+        def enter_where_variant(value: LLVMValueRef, variant: VariantWithFields, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMBasicBlockRef:
+            tag: LLVMValueRef = LLVMBuildExtractValue(builder, value, 0, "enum.owner.tag")
+            wanted: LLVMValueRef = llvm_constant_integer(LLVMTypeOf(tag), variant.tag, 0)
+            enter_where_present(LLVMBuildICmp(builder, LLVMIntPredicate::EQ, tag, wanted, "enum.owner.variant"), ctx, builder)
+
+        # Free what the enum VALUE holds, which a struct, an optional or another enum holds itself.
+        def emit_enum_field_drop(value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            payloads: LLVMValueRef = stored_payloads(value, value_type, structs, ctx, builder)
+            for variant in variants_with_owners(value_type, structs):
+                after: LLVMBasicBlockRef = enter_where_variant(value, variant, ctx, builder)
+                for owner in owner_places(variant.slot, payloads, structs, ctx, builder):
+                    held: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(owner.value_type, structs, ctx), owner.place, "enum.owner.value")
+                    emit_held_owner_drop(held, owner.value_type, structs, runtime, ctx, builder) can Global{Read,Write}
+                _ = LLVMBuildBr(builder, after)
+                LLVMPositionBuilderAtEnd(builder, after)
+
+        # `__drop__(HELD)` for an enum: what its variant holds is ended as a local of its type would be.
+        def emit_enum_drop(held: Expr, held_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            value: LLVMValueRef = get (emit_expression(held, held_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            payloads: LLVMValueRef = stored_payloads(value, held_type, structs, ctx, builder)
+            position: Ast::Pos = Ast::expr_pos(held)
+            ended: darray[Expr] = [Expr.Move(Expr.Ident(ENDED_PAYLOAD, position), position)]
+            for variant in variants_with_owners(held_type, structs):
+                after: LLVMBasicBlockRef = enter_where_variant(value, variant, ctx, builder)
+                for owner in owner_places(variant.slot, payloads, structs, ctx, builder):
+                    before: usize = scope_mark(local_scope)
+                    declare_local(local_scope, ENDED_PAYLOAD, owner.place, owner.value_type)
+                    destroyed: LLVMValueRef? = emit_call(Expr.Ident("__drop__", position), ended, [], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    scope_restore(local_scope, before)
+                    return null if destroyed is null
+                _ = LLVMBuildBr(builder, after)
+                LLVMPositionBuilderAtEnd(builder, after)
+            value
