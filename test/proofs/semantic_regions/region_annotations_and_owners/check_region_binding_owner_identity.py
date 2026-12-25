@@ -218,7 +218,7 @@ if not all(fragment in atom for fragment in (
     "logical_line_reset_region_id.value == 0 or logical_line_reset_end_region_id.value != 0",
     "owner_offset: 0, end_line: 10, end_offset: 20",
     "owner_offset: 5, end_line: 10, end_offset: 30",
-    "local_region_annotation_of(local_region_chains_from(byte_zero_local_rows), byte_zero_local_rows, \"zero_value\", 99, 0, true)",
+    "local_region_annotation_of(byte_zero_chains, byte_zero_local_rows, \"zero_value\", 99, 0, true)",
     'present_byte_zero_local.region != "first"',
     'owner_offset: 0, end_line: 0, end_offset: 100',
     'owner_offset: 100, end_line: 0, end_offset: 200',
