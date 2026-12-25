@@ -311,7 +311,8 @@ def main():
         for kind in KINDS:
             text, cases = program(kind)
             wanted = wanted_by_uses(kind)["WANTED"]
-            source_file = Path(folder) / f"{kind}.elisa"
+            # The compiler names a file by its real path, and a temporary folder may be a link.
+            source_file = Path(folder).resolve() / f"{kind}.elisa"
             source_file.write_text(text)
             result = subprocess.run([compiler, "-emit", "check", str(source_file)], capture_output=True, text=True, timeout=300)
             messages = {}
