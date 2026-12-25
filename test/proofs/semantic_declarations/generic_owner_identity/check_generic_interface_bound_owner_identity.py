@@ -104,8 +104,8 @@ if not all(fragment in inferred_check for fragment in (
     "caller_offset: u32",
     "walk_specialised_function(callee, expression, annotations, locals, caller_line, caller_offset, table)",
 )) or not all(fragment in specialization_walk for fragment in (
-    "check_interface_specialization(functions, argument, 0, caller_line, caller_offset, annotations, table)",
-    "check_interface_specialization(functions, argument, index, caller_line, caller_offset, annotations, table)",
+    "check_interface_specialization(functions, argument, 0, locals, caller_line, caller_offset, annotations, table)",
+    "check_interface_specialization(functions, argument, index, locals, caller_line, caller_offset, annotations, table)",
     "walk_interface_bound_expression(object, annotations, locals, caller_line, caller_offset, table)",
 )) or not all(fragment in statement_walk for fragment in (
     "caller_offset: u32",
@@ -114,7 +114,7 @@ if not all(fragment in inferred_check for fragment in (
     raise SystemExit("specialization checks and recursive source walks must carry exact caller and target offsets")
 if not all(fragment in firm_generic for fragment in (
     "function: Symbol& = &table.symbols[declaration.usize()]",
-    "function_generic_param_named(table, function.line, function.offset, ",
+    "table.generic_param_lines[row] == function.line and table.generic_param_owner_offsets[row] == function.offset and table.generic_param_names[row] == parameter_name",
 )) or not all(fragment in firm_argument_check for fragment in (
     "caller_line: mutable u32 = 2147483648",
     "caller_offset: mutable u32 = 0",
