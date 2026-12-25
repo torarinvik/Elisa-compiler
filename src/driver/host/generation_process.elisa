@@ -1,0 +1,254 @@
+# Code generation beside the check.
+#
+# The code generator reads the parsed program and nothing that the check finds out. A large
+# program is therefore checked and turned into code at the same time, in two processes. The
+# process that was started checks the program and reports what it finds, as it does alone. A
+# fork of it generates the code, and whatever could be seen from outside waits for the end of
+# the check: the messages of the fork stay in a pipe, and an object in a scratch folder beside
+# the output. An executable is written after the check, for a linker may put its name into it.
+# What the fork met in a refused program, which no check had accepted, is thrown away. So the
+# output, the messages, their order and the exit status are those of a compiler that does one
+# after the other.
+#
+# ELISA_STAGE1_CHECK_BESIDE_GENERATION=0 keeps to one process and 1 uses two for a program of
+# any size.
+static if ELISA_TARGET_OS_WINDOWS:
+    def generation_pipe(descriptors: void&) -> i32:
+        -1
+    def generation_duplicate(descriptor: i32, wanted: i32) -> i32:
+        -1
+    def generation_folder(path: mutable darray[u8]&) -> bool:
+        false
+    def generation_execute(path: cstr, arguments: void&, environment: void&) -> i32:
+        -1
+static else:
+    @link_name("pipe")
+    extern generation_pipe(descriptors: void&) -> i32
+    @link_name("dup2")
+    extern generation_duplicate(descriptor: i32, wanted: i32) -> i32
+    @link_name("execve")
+    extern generation_execute(path: cstr, arguments: void&, environment: void&) -> i32
+    def generation_folder(path: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        HostProcess::make_private_directory_after(path)
+
+# What a signal handler needs to end the fork and to remove its folder. Forks of the checking
+# process inherit it, and must leave both alone.
+struct GenerationCleanup:
+    # The checking process.
+    owner: mutable i32
+    generator: mutable i32
+    folder: mutable array[u8, 1024]
+    # The arguments of `rm` with their closing null, and an empty environment.
+    arguments: mutable array[uintptr, 4]
+    environment: mutable array[uintptr, 1]
+
+global mutable generation_cleanup: GenerationCleanup = zeroed
+
+module GenerationProcess:
+    public:
+        const enum Role of u8:
+            # One process: the check has ended before code is generated.
+            Alone
+            # The process that checks, while its fork generates code.
+            Checking
+            # That fork.
+            Generating
+
+        struct Processes:
+            role: Role
+            # The fork, for the checking process.
+            generator: i32 = -1
+            # The end of the pipe that tells the fork the result of the check.
+            verdict: i32 = -1
+            # The end of the pipe that brings the fork's messages, for the checking process.
+            messages: i32 = -1
+            # The scratch folder for an object, empty where the output waits for the check.
+            folder: darray[u8] = []
+
+        def alone() -> Processes:
+            Processes{role: Role.Alone}
+
+        # Forks the code generator for a program of SOURCE_LENGTH bytes, where that is worth it.
+        # WRITES_OBJECT: the output PATH is an object, which can be written before the check ends.
+        def begin(source_length: usize, path: darray[u8]&, writes_object: bool) -> Processes can[Abort.Panic, Memory.Allocate, Unsafe{PointerCast,RawExtern}, Global{Read,Write}]:
+            return alone() if not is_wanted(source_length)
+            folder: mutable darray[u8] = []
+            if writes_object:
+                folder.extend([byte for byte in path if byte != 0])
+                folder.extend(".unchecked-")
+                return alone() if not generation_folder(&folder)
+            started: Processes = begin_in(folder) can Global{Read,Write}
+            if started.role == Role.Alone and folder.count > 0:
+                OutputPlace::remove_folder(folder) can Global{Read,Write}
+            started
+
+        # Whether the program is accepted, so that an output may be written. The fork waits here
+        # for the end of the check, once. It is refused when the checking process is gone.
+        def is_accepted(processes: Processes&) -> bool can[Abort.Panic, Unsafe.RawExtern]:
+            return true if processes.role != Role.Generating
+            answer: mutable u8 = REFUSED
+            received: isize = read(processes.verdict, &answer, 1)
+            received == 1 and answer == ACCEPTED
+
+        # Ends the fork of a program that the check refused, and what it has written with it.
+        def refuse(processes: Processes&) -> void can[Abort.Panic, Memory.Allocate, Console, Unsafe{PointerCast,RawExtern}, Global{Read,Write}]:
+            return if processes.role != Role.Checking
+            tell(processes, REFUSED)
+            _ = kill_backend(processes.generator, TERMINATION_SIGNAL)
+            # Its messages end when the last of its code generators has ended.
+            pass_messages(processes, false)
+            _ = ended_with(processes.generator)
+            clean_up_no_more() can Global.Write
+            if processes.folder.count > 0:
+                OutputPlace::remove_folder(processes.folder) can Global{Read,Write}
+
+        # Lets the fork write the output of an accepted program and returns its exit status,
+        # after its messages.
+        def accept(processes: Processes&) -> i64 can[Abort.Panic, Memory.Allocate, Console, Unsafe{PointerCast,RawExtern}, Global{Read,Write}]:
+            tell(processes, ACCEPTED)
+            pass_messages(processes, true)
+            status: i64 = ended_with(processes.generator)
+            clean_up_no_more() can Global.Write
+            # A fork that ended before it wrote its object has left the folder.
+            if status != 0 and processes.folder.count > 0:
+                OutputPlace::remove_folder(processes.folder) can Global{Read,Write}
+            status
+
+        # Ends the fork with the STATUS of its work.
+        def leave(status: i64) -> void can[Unsafe.RawExtern]:
+            _exit(status.i32())
+
+    private:
+        const STANDARD_ERROR: i32 = 2
+        const HANGUP_SIGNAL: i32 = 1
+        const INTERRUPT_SIGNAL: i32 = 2
+        const TERMINATION_SIGNAL: i32 = 15
+        const FOLDER_LIMIT: usize = 1024
+        const ACCEPTED: u8 = 1
+        const REFUSED: u8 = 0
+        const MESSAGE_BYTES: usize = 65536
+        # The expanded source from which a second process is worth its start.
+        const LARGE_PROGRAM_BYTES: usize = 1048576
+        # What a shell adds to the number of the signal that ended a command.
+        const SIGNAL_STATUS: i64 = 128
+
+        def is_wanted(source_length: usize) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_WINDOWS:
+                return false
+            static else:
+                setting: mutable darray[u8] = []
+                if env_value("ELISA_STAGE1_CHECK_BESIDE_GENERATION", &setting) and setting.count == 1:
+                    return setting[0] == 49
+                return source_length >= LARGE_PROGRAM_BYTES
+
+        # Forks the code generator, which writes its object into FOLDER if there is one.
+        def begin_in(folder: darray[u8]&) -> Processes can[Abort.Panic, Memory.Allocate, Unsafe{PointerCast,RawExtern}, Global{Read,Write}]:
+            verdict: mutable darray[i32] = [-1, -1]
+            messages: mutable darray[i32] = [-1, -1]
+            return alone() if generation_pipe((&verdict[0]).cast[void&] can Unsafe.PointerCast) != 0
+            if generation_pipe((&messages[0]).cast[void&] can Unsafe.PointerCast) != 0:
+                close_both(verdict)
+                return alone()
+            generator: i32 = fork()
+            if generator < 0:
+                close_both(verdict)
+                close_both(messages)
+                return alone()
+            if generator == 0:
+                on_ending(end_generation.cast[void&?] can Unsafe.PointerCast)
+                _ = generation_duplicate(messages[1], STANDARD_ERROR)
+                close_both(messages)
+                _ = close(verdict[1])
+                return Processes{role: Role.Generating, verdict: verdict[0], folder: folder.clone()}
+            # The reading end of the verdict stays open here too: telling a fork that has ended
+            # already must not end this process with a signal.
+            _ = close(messages[1])
+            clean_up_after(generator, folder) can Global{Read,Write}
+            on_ending(end_check.cast[void&?] can Unsafe.PointerCast)
+            Processes{role: Role.Checking, generator: generator, verdict: verdict[1], messages: messages[0], folder: folder.clone()}
+
+        # Calls HANDLER for the signals that end a process from outside.
+        def on_ending(handler: void&?) -> void can[Unsafe{PointerCast,RawExtern}]:
+            handle_unless_ignored(HANGUP_SIGNAL, handler)
+            handle_unless_ignored(INTERRUPT_SIGNAL, handler)
+            handle_unless_ignored(TERMINATION_SIGNAL, handler)
+
+        # A signal that this process was started to ignore, as `nohup` does it, stays ignored.
+        def handle_unless_ignored(signal_number: i32, handler: void&?) -> void can[Unsafe{PointerCast,RawExtern}]:
+            earlier: void&? = signal(signal_number, handler)
+            if earlier is action:
+                # SIG_IGN is the address 1.
+                if (action.cast[uintptr] can Unsafe.PointerCast) == 1:
+                    _ = signal(signal_number, earlier)
+
+        # Records what `end_check` ends and removes. A folder with too long a name stays.
+        def clean_up_after(generator: i32, folder: darray[u8]&) -> void can[Abort.Panic, Global{Read,Write}, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                generation_cleanup.owner <- elisa_stage1_getpid()
+                generation_cleanup.generator <- generator
+                if folder.count > 0 and folder.count < FOLDER_LIMIT:
+                    for place, byte in folder.enumerate():
+                        generation_cleanup.folder[place] <- byte
+                    generation_cleanup.arguments[0] <- address_of("rm")
+                    generation_cleanup.arguments[1] <- address_of("-rf")
+                    generation_cleanup.arguments[2] <- (&generation_cleanup.folder[0]).cast[uintptr] can Unsafe.PointerCast
+
+        def clean_up_no_more() -> void can[Global.Write]:
+            can Global.Write:
+                generation_cleanup.owner <- 0
+
+        def address_of(text: cstr) -> uintptr can[Unsafe.PointerCast]:
+            start: void& = text.cast[void&] can Unsafe.PointerCast
+            start.cast[uintptr] can Unsafe.PointerCast
+
+        # The signal handler of the fork: ends its code generators with it. Like the next one it
+        # calls only what a handler may call.
+        def end_generation(signal_number: i32) -> void can[Global.Read, Unsafe.RawExtern]:
+            Backend::stop_emission_workers() can Global.Read
+            _exit(SIGNAL_STATUS.i32() + signal_number)
+
+        # The signal handler of the checking process: ends the fork, removes its folder and
+        # leaves with the status that a shell gives for the signal.
+        def end_check(signal_number: i32) -> void can[Abort.Panic, Global.Read, Unsafe{PointerCast,RawExtern}]:
+            can Global.Read:
+                if generation_cleanup.owner == elisa_stage1_getpid():
+                    ended: mutable i32 = 0
+                    _ = kill_backend(generation_cleanup.generator, TERMINATION_SIGNAL)
+                    _ = waitpid(generation_cleanup.generator, &ended, 0)
+                    if generation_cleanup.arguments[0] != 0:
+                        remover: i32 = fork()
+                        if remover == 0:
+                            arguments: void& = (&generation_cleanup.arguments[0]).cast[void&] can Unsafe.PointerCast
+                            environment: void& = (&generation_cleanup.environment[0]).cast[void&] can Unsafe.PointerCast
+                            _ = generation_execute("/bin/rm", arguments, environment)
+                            _exit(1)
+                        _ = waitpid(remover, &ended, 0)
+            _exit(SIGNAL_STATUS.i32() + signal_number)
+
+        def tell(processes: Processes&, result: u8) -> void can[Console, Unsafe{PointerCast,RawExtern}]:
+            answer: mutable u8 = result
+            answer_bytes: void& = (&answer).cast[void&] can Unsafe.PointerCast
+            _ = write(processes.verdict, answer_bytes, 1)
+
+        # Reads the messages of the fork to their end, and prints them where they are WANTED.
+        def pass_messages(processes: Processes&, wanted: bool) -> void can[Abort.Panic, Memory.Allocate, Console, Unsafe{PointerCast,RawExtern}]:
+            message: mutable darray[u8] = [0 for _ in 0..<MESSAGE_BYTES]
+            while true |message|:
+                received: isize = read(processes.messages, &message[0], message.count)
+                break if received <= 0
+                if wanted:
+                    message_bytes: void& = (&message[0]).cast[void&] can Unsafe.PointerCast
+                    _ = write(STANDARD_ERROR, message_bytes, received.usize())
+
+        def close_both(descriptors: darray[i32]&) -> void can[Abort.Panic, Unsafe.RawExtern]:
+            _ = close(descriptors[0])
+            _ = close(descriptors[1])
+
+        # Waits for PROCESS and returns its exit status, as a shell would give it.
+        def ended_with(process: i32) -> i64 can[Abort.Panic, Unsafe.RawExtern]:
+            status: mutable i32 = 0
+            waited: i32 = waitpid(process, &status, 0)
+            return 1 if waited != process
+            signal_number: i32 = status & 127
+            return SIGNAL_STATUS + signal_number.i64() if signal_number != 0
+            ((status >> 8) & 255).i64()
