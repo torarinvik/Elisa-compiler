@@ -1,6 +1,7 @@
 # Which structs and enums own a value that can be used only once, because a field or payload
 # does. Collection marks a struct whose fields were declared before it; a type may be declared
-# after the types that hold it, so this pass marks the rest once every declaration is known.
+# after the types that hold it, so this pass marks the rest once every declaration is known. It also
+# marks which of them own a region, and so end what they hold where they end themselves.
 extend Semantic:
     private:
         # Whether a field or payload of type `type_expression` owns a value that can be used
@@ -11,9 +12,55 @@ extend Semantic:
                 head: sview = bare_type_name_through_ref(type_expression)
                 return head in {"Thread", "Task", "MutexGuard"} or struct_is_affine(table, head) or affine_type_contains_handles(type_expression, table)
 
+        # A struct or enum whose values own a region, itself or in what they hold. Each of its values
+        # frees the region where it ends, unless a `__drop__` of the type does that.
+        def is_region_owner(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                name != "" and any owner in table.region_owners where qualified_name_matches(name, owner.module, owner.name) or (owner.name == name and struct_affinity_module_visible(table, owner.module, name))
+
+        # Whether a field or payload of the type `type_expression` owns a region: `owned region`, a
+        # struct or enum that owns one, or an optional, tuple or generic struct that holds such a value.
+        def member_owns_region(type_expression: Ast::Expr, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(TokenKind.Owned, _, _): type_is_owned_region(type_expression)
+                    Expr.Unary(TokenKind.Mutable, inner, _) | Expr.Unary(TokenKind.Question, inner, _) | Expr.Paren(inner, _): member_owns_region(inner, table)
+                    Expr.Unary(_, _, _): false
+                    Expr.Tuple(elements, _): any element in elements where member_owns_region(element, table)
+                    Expr.Scope(qualifier, member, _): any owner in table.region_owners where owner.name == member and owner.module == affine_module_name(qualifier)
+                    Expr.Index(head, argument, _): is_aggregate_name(bare_type_name_through_ref(head), table) and member_owns_region(argument, table)
+                    Expr.IndexN(head, arguments, _): is_aggregate_name(bare_type_name_through_ref(head), table) and any argument in arguments where member_owns_region(argument, table)
+                    _: is_region_owner(bare_type_name_through_ref(type_expression), table)
+
+        # Whether a field of the type `type_expression` always holds a struct or enum that owns a region.
+        def names_region_owner(type_expression: Ast::Expr, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(TokenKind.Mutable, inner, _): names_region_owner(inner, table)
+                    Expr.Ident(_, _) | Expr.Scope(_, _, _): member_owns_region(type_expression, table)
+                    _: false
+
+        def is_aggregate_name(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                is_known_struct(table, name) or is_enum_name(table, name)
+
+        # Records that the values of `name` own a region. `is_lent` says whether references to them
+        # may be taken, as to those of every declared owner.
+        def mark_region_owner(name: sview @source, is_lent: bool, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if not any owner in table.region_owners where owner.name == name and owner.module == table.current_module:
+                    table.region_owners <- table.region_owners.push(RegionOwner{name: name, module: table.current_module})
+                if is_lent and not any row in 0..<table.struct_declared_affine_owner.count where table.struct_declared_affine_owner[row] == name and table.struct_declared_affine_module[row] == table.current_module:
+                    table.struct_declared_affine_owner <- table.struct_declared_affine_owner.push(name)
+                    table.struct_declared_affine_module <- table.struct_declared_affine_module.push(table.current_module)
+
         def affine_owner_marked(name: sview, module: sview, table: SymbolTable&) -> bool:
             can Abort.Panic:
                 return any row in 0..<table.struct_affine_owner.count where table.struct_affine_owner[row] == name and table.struct_affine_module[row] == module
+
+        # How many marks the passes have set so far.
+        def affine_marks(table: SymbolTable&) -> usize:
+            table.struct_affine_owner.count + table.region_owners.count + table.struct_declared_affine_owner.count
 
         def mark_owning_aggregates(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -24,12 +71,16 @@ extend Semantic:
                                 table.struct_affine_owner <- table.struct_affine_owner.push(name)
                                 table.struct_affine_module <- table.struct_affine_module.push(table.current_module)
                                 table.struct_affine_container_owner <- table.struct_affine_container_owner.push(name)
+                            if not resource_has_drop(declarations, name) and any member in members where member_owns_region(member.type_expression, table):
+                                is_lent: bool = any member in members where names_region_owner(member.type_expression, table)
+                                table <- mark_region_owner(name, is_lent, table)
                         Decl.Enum(name, variants, _, _, _):
                             # The rows of a packed enum's store hold its payloads, not its values.
                             is_packed: bool = any packed_name in table.packed_enum_names where packed_name == name
                             if not is_packed and not affine_owner_marked(name, table.current_module, table) and any variant in variants where (any payload in variant.fields where affine_member_holds_handles(payload, table)):
                                 table.struct_affine_owner <- table.struct_affine_owner.push(name)
                                 table.struct_affine_module <- table.struct_affine_module.push(table.current_module)
+                            table <- mark_region_owner(name, true, table) if not is_packed and any variant in variants where (any payload in variant.fields where member_owns_region(payload, table))
                         Decl.Module(name, body, _):
                             outer: sview @source = table.current_module
                             table.current_module <- name
@@ -44,7 +95,7 @@ extend Semantic:
         # Marks until a pass finds nothing new: an aggregate may hold one marked after it.
         def spread_affine_ownership(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                marked: mutable usize = table.struct_affine_owner.count + 1
-                while marked != table.struct_affine_owner.count |marked, table| -> table:
-                    marked <- table.struct_affine_owner.count
+                marked: mutable usize = affine_marks(table) + 1
+                while marked != affine_marks(table) |marked, table| -> table:
+                    marked <- affine_marks(table)
                     table <- mark_owning_aggregates(declarations, table)
