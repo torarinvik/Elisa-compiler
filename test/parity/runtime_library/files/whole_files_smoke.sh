@@ -120,10 +120,11 @@ for command in replaced created; do
         case $status in
             0) expected=new ;;
             "$UNCERTAIN") uncertain=$((uncertain + 1)) expected=new ;;
-            "$UNWRITTEN") unwritten=$((unwritten + 1)) expected="$earlier" ;;
-            *) fail "$command with call $failure failing ended with $status" ;;
+            "$UNWRITTEN") unwritten=$((unwritten + 1)) expected=$earlier ;;
+            *) expected= ;;
         esac
-        [[ $held == "$expected" ]] || fail "$command with call $failure failing ended with $status and left '$held'"
+        [[ -n "$expected" && "$held" == "$expected" ]] \
+            || fail "$command with call $failure failing ended with $status and left '$held'"
         [[ -z "$(ls "$WORK/watched-files" | grep -vx file)" ]] || fail "$command with call $failure failing left a file behind"
     done
     # On macOS a refused flush is tried again with fsync, so failing once is not always failure.
