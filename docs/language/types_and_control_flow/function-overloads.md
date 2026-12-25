@@ -103,6 +103,10 @@ def main() -> i64:
     shown(count) + shown(half) + placed(count, count)    # 1 + 100 + 1
 ```
 
+A method call chooses in the same way: `count.placed(count)` runs what `placed(count, count)` runs,
+as a function, in a loop or under a `try`. Only where the functions are looked for differs, since a
+method call sees those of every module it can name at once.
+
 A function that does not take the arguments at all has no part in this, so the plain one also
 runs where the generic one is for something else, such as `value[K, T](map: IndexMap[K, T]&,
 index: usize)` beside `value(factor: i64, row: usize)`.

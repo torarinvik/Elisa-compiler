@@ -39,12 +39,18 @@ extend Backend:
             return (VisibleCall{ambiguous: true}, fit) if best_fit.fits and fit.rank == best_fit.rank
             (candidate, fit)
 
+        # The arguments of `receiver.name(...)` as those of `name(receiver, ...)`.
+        struct MethodArguments:
+            values: darray[Expr]
+            labels: darray[sview]
+
         # How well the plain functions NAME of the module that declares ROW take the call. The
         # method of an `impl` for the receiver's type comes first. A protocol's implementation
-        # is no candidate: it is reached only when no function takes the receiver.
-        def function_receiver_fit(fns: FnTable&, structs: mutable StructTable&, row: i64, name: sview, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview]&) -> ReceiverFit can[Abort.Panic, Memory.Allocate]:
+        # is no candidate: it is reached only when no function takes the receiver. With TAKES_ALL
+        # a function that cannot take one of the arguments GIVEN does not fit.
+        def function_receiver_fit(row: i64, name: sview, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview]&, given: MethodArguments&, takes_all: bool, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ReceiverFit can[Abort.Panic, Memory.Allocate]:
             candidate: mutable i64 = row
-            while candidate >= 0 |candidate, structs, best: mutable ReceiverFit = ReceiverFit{}| -> best:
+            while candidate >= 0 |candidate, local_scope, structs, generics, best: mutable ReceiverFit = ReceiverFit{}| -> best:
                 index: usize = candidate.usize()
                 candidate <- next_function_named(fns, name, candidate)
                 continue if fns.owners[index] != fns.owners[row.usize()]
@@ -52,6 +58,7 @@ extend Backend:
                 continue if not overload_candidate_matches_argument(index, 0, receiver, receiver_type, fns, structs)
                 implemented: (member: bool, protocol: sview) = impl_member_protocol(structs, fns.lines[index], fns.offsets[index])
                 continue if implemented.protocol != ""
+                continue if takes_all and plain_function_fit(index, given.values, given.labels, local_scope, fns, structs, generics).whole == ArgumentFit.Never
                 by_reference: bool = receiver_type.kind == TypeKind.Ref and fns.param_types[fns.param_start[index]].kind == TypeKind.Ref
                 rank: i64 = (2 if implemented.member else 0) + (1 if by_reference else 0)
                 best <- ReceiverFit{fits: true, rank: rank} if not best.fits or rank > best.rank
@@ -100,18 +107,24 @@ extend Backend:
                 Expr.Unary(qualifier, inner, _): qualifier == TokenKind.Ampersand or (qualifier == TokenKind.Mutable and annotation_is_reference(inner))
                 _: false
 
-        # The declaration a method call reaches among those its module can see. A plain
-        # function that takes the receiver's own type beats every template. Nothing is found
-        # when none takes the receiver, or when the name has a single declaration, so that there
-        # is nothing to choose.
+        # The declaration a method call reaches among those its module can see. The functions of the
+        # module whose plain function takes the receiver best are chosen among as for the call
+        # `name(receiver, ...)`. Where no plain function takes the whole call, the template that
+        # takes the receiver best runs. Nothing is found when none takes the receiver, or when the
+        # name has a single declaration, so that there is nothing to choose.
         def method_call_target(receiver: Expr, name: sview, arguments: darray[Expr]&, argument_names: darray[sview], local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, depth: i64, chained_receiver: ValueType? = null) -> VisibleCall can[Abort.Panic, Memory.Allocate]:
             return VisibleCall{} if name_has_one_declaration(fns, generics, name)
             calls: darray[VisibleCall] = visible_method_calls(fns, generics, structs, name)
             return VisibleCall{} if calls.count == 0
             receiver_type: ValueType = known if chained_receiver is known else expression_type_depth(receiver, local_scope, fns, structs, generics, depth + 1)
-            function: (call: VisibleCall, fit: ReceiverFit) = for call in calls |structs, best: mutable (call: VisibleCall, fit: ReceiverFit) = (VisibleCall{}, ReceiverFit{})| -> best:
-                continue if call.function_row < 0
-                best <- better_method_call(best.call, best.fit, VisibleCall{function_row: call.function_row}, function_receiver_fit(fns, structs, call.function_row, name, receiver, receiver_type, arguments, argument_names))
+            mark: usize = scope_mark(local_scope)
+            given: MethodArguments = arguments_with_receiver(receiver, receiver_type, arguments, argument_names, local_scope)
+            # Alone in its module and among those in sight, a plain function has no rival.
+            has_rivals: bool = calls.count > 1 or calls[0].generic_slot >= 0
+            function: (call: VisibleCall, fit: ReceiverFit) = best_plain_method(calls, name, receiver, receiver_type, arguments, argument_names, given, has_rivals, local_scope, fns, structs, generics)
+            beside: i64 = template_before_function(function.call, name, receiver, receiver_type, arguments, argument_names, given, local_scope, fns, structs, generics) if function.fit.fits else -1
+            scope_restore(local_scope, mark)
+            return VisibleCall{generic_slot: beside} if beside >= 0
             if function.fit.fits:
                 own_slot: i64 = own_template_before_top_level(function.call, name, receiver, receiver_type, arguments, argument_names, local_scope, fns, structs, generics)
                 return VisibleCall{generic_slot: own_slot} if own_slot >= 0 else function.call
@@ -119,7 +132,44 @@ extend Backend:
                 continue if call.generic_slot < 0
                 fitting: (slot: i64, fit: ReceiverFit) = fitting_template(call.generic_slot, name, receiver, receiver_type, arguments, local_scope, fns, structs, generics, argument_names)
                 best <- better_method_call(best.call, best.fit, VisibleCall{generic_slot: fitting.slot}, fitting.fit)
-            template.call
+            return template.call if template.fit.fits or not has_rivals
+            # Nothing takes the whole call. The function that takes the receiver is refused for the rest.
+            best_plain_method(calls, name, receiver, receiver_type, arguments, argument_names, given, false, local_scope, fns, structs, generics).call
+
+        # The plain function of CALLS that takes the receiver best, see function_receiver_fit.
+        def best_plain_method(calls: darray[VisibleCall]&, name: sview, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview]&, given: MethodArguments&, takes_all: bool, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> (call: VisibleCall, fit: ReceiverFit) can[Abort.Panic, Memory.Allocate]:
+            for call in calls |local_scope, structs, generics, best: mutable (call: VisibleCall, fit: ReceiverFit) = (VisibleCall{}, ReceiverFit{})| -> best:
+                continue if call.function_row < 0
+                best <- better_method_call(best.call, best.fit, VisibleCall{function_row: call.function_row}, function_receiver_fit(call.function_row, name, receiver, receiver_type, arguments, argument_names, given, takes_all, local_scope, fns, structs, generics))
+
+        # The template that runs instead of the plain function CHOSEN of the same module, as it does
+        # for the call `name(receiver, ...)`, or -1 (plain_before_template.elisa).
+        def template_before_function(chosen: VisibleCall, name: sview, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview], given: MethodArguments&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            return -1 if chosen.function_row < 0
+            slot: i64 = generic_index_of_owner(generics, visible_call_owner(fns, generics, chosen), name)
+            return -1 if slot < 0 or not template_runs(slot, name, given.values, given.labels, local_scope, fns, structs, generics)
+            fitting: (slot: i64, fit: ReceiverFit) = fitting_template(slot, name, receiver, receiver_type, arguments, local_scope, fns, structs, generics, argument_names)
+            fitting.slot
+
+        # The arguments of `receiver.name(...)`, the receiver first. A receiver that is a call itself
+        # is given as a local of its type in LOCAL_SCOPE, which the caller restores: in
+        # `first.max(second).max(third)` each question about the types would ask all over again
+        # about every call before.
+        def arguments_with_receiver(receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview]&, local_scope: mutable Scope&) -> MethodArguments can[Abort.Panic, Memory.Allocate]:
+            is_known_call: bool = receiver_type.kind != TypeKind.Unmodeled and is_call(receiver)
+            types: darray[ValueType] = [receiver_type]
+            declare_for_a_question(["__receiver"], types, local_scope) if is_known_call
+            values: mutable darray[Expr] = [Expr.Ident("__receiver", Ast::expr_pos(receiver)) if is_known_call else receiver]
+            values.extend(arguments)
+            labels: mutable darray[sview] = [""]
+            labels.extend([argument_names[position] if position < argument_names.count else "" for position in 0..<arguments.count])
+            MethodArguments{values: values, labels: labels}
+
+        def is_call(value: Expr) -> bool:
+            match value:
+                Expr.Paren(inner, _): is_call(inner)
+                Expr.Call(_, _, _, _): true
+                _: false
 
         # The template of the calling module that takes the receiver when CHOSEN is a plain function
         # of the top level, or -1. Stage0 names the function it chose and looks that name up as a
