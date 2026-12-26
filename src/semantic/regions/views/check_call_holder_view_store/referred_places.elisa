@@ -30,6 +30,17 @@ extend Semantic:
             field: sview @source
             place: usize
 
+        # The references that the holders of a function hold, in the order in which they were found.
+        struct CHVReferences:
+            rows: mutable darray[CHVReference] = []
+            # The first and the last row of each holder, and after each row the holder's next.
+            first: mutable dict[u64, u32] = {}
+            last: mutable dict[u64, u32] = {}
+            next: mutable darray[u32] = []
+            # The newest row for each chv_reference_key, and after each row the one before it.
+            known: mutable dict[u64, u32] = {}
+            known_before: mutable darray[u32] = []
+
         # The rows of the bindings in which a value lies, or what it refers to, and the references that
         # it holds. No places where that is not known.
         struct CHVReach:
@@ -41,16 +52,43 @@ extend Semantic:
             parameter: usize
             row: usize
 
+        def chv_reference_key(reference: CHVReference) -> u64:
+            can Abort.Panic:
+                name_hash(reference.field) ^ ((reference.holder + 1) * 11400714819323198485) ^ ((reference.place.u64() + 1) * 14029467366897019727)
+
         def chv_add_reference(reference: CHVReference, carried: mutable CHVCarriedViews&) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if any known in carried.references where known.holder == reference.holder and known.place == reference.place and known.field == reference.field
-                carried.references.push(reference)
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                key: u64 = chv_reference_key(reference)
+                before: u32 = newest if carried.references.known.get(key) is newest else STS_NO_ROW
+                is_known: bool = while row != STS_NO_ROW |row: u32 = before| -> row != STS_NO_ROW:
+                    known: CHVReference = carried.references.rows[row.usize()]
+                    break if known.holder == reference.holder and known.place == reference.place and known.field == reference.field
+                    row <- carried.references.known_before[row.usize()]
+                return if is_known
+                row: u32 = carried.references.rows.count.u32()
+                carried.references.rows.push(reference)
+                carried.references.known_before.push(before)
+                carried.references.known <- carried.references.known.put(key, row)
+                carried.references.next.push(STS_NO_ROW)
+                if carried.references.last.get(reference.holder) is last:
+                    carried.references.next[last.usize()] <- row
+                else:
+                    carried.references.first <- carried.references.first.put(reference.holder, row)
+                carried.references.last <- carried.references.last.put(reference.holder, row)
                 carried.grew <- true
+
+        # The first reference that HOLDER holds, or STS_NO_ROW.
+        def chv_first_reference(holder: u64, carried: CHVCarriedViews&) -> u32:
+            can Abort.Panic:
+                first if carried.references.first.get(holder) is first else STS_NO_ROW
 
         # The places that the references of HOLDER in FIELD lead to, or in any field where that is "".
         def chv_led_from(holder: u64, field: sview, carried: CHVCarriedViews&) -> darray[usize]:
             can Memory.Allocate, Abort.Panic:
-                [known.place for known in carried.references if known.holder == holder and (known.field == field or (field != CHV_ITSELF and known.field != CHV_ITSELF and (field == "" or known.field == "")))]
+                while row != STS_NO_ROW |row: u32 = chv_first_reference(holder, carried), places: darray[usize] = []| -> places:
+                    known: CHVReference = carried.references.rows[row.usize()]
+                    places.push(known.place) if known.field == field or (field != CHV_ITSELF and known.field != CHV_ITSELF and (field == "" or known.field == ""))
+                    row <- carried.references.next[row.usize()]
 
         # Every place that following references from PLACES reaches, with PLACES themselves.
         def chv_reached_from(places: darray[usize], carried: CHVCarriedViews&) -> darray[usize]:
@@ -254,27 +292,35 @@ extend Semantic:
                     Expr.Index(head, _, _) | Expr.IndexN(head, _, _): chv_makes_value(head, carried, table)
                     _: false
 
-        # What HOLDERS hold in their fields.
+        # What HOLDERS hold in their fields, in the order in which it was found.
         def chv_held_references(holders: darray[u64], carried: CHVCarriedViews&) -> darray[CHVReference]:
             can Memory.Allocate, Abort.Panic:
-                [known for known in carried.references if known.field != CHV_ITSELF and any holder in holders where holder == known.holder]
+                reached: mutable darray[u32] = [chv_first_reference(holder, carried) for holder in holders]
+                while true |reached, held: darray[CHVReference] = []| -> held:
+                    row: u32 = for next in reached |least: u32 = STS_NO_ROW| -> least:
+                        least <- next if next < least
+                    break if row == STS_NO_ROW
+                    known: CHVReference = carried.references.rows[row.usize()]
+                    held.push(known) if known.field != CHV_ITSELF
+                    after: u32 = carried.references.next[row.usize()]
+                    reached[:] <- [after if next == row else next for next in reached]
 
         # Notes that HOLDER holds what VALUE does.
         def chv_note_references(holder: u64, value: Ast::Expr, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 for held in chv_references_in(value, carried, summary, table) |carried|:
                     chv_add_reference(CHVReference{holder: holder, field: held.field, place: held.place}, carried)
 
         # Notes that FIELD of HOLDER refers to where VALUE lies.
         def chv_note_places(holder: u64, field: sview @source, value: Ast::Expr, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 for place in chv_places(value, carried, summary, table) |carried|:
                     chv_add_reference(CHVReference{holder: holder, field: field, place: place}, carried) if holder != place.u64() or field != CHV_ITSELF
 
         # Notes what the binding in row ROW refers to and holds, made from VALUE or, where IS_PART, from
         # a part of it.
         def chv_note_binding(row: usize, value: Ast::Expr, is_part: bool, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 placed_type: CHVPlacedType = carried.names[row].placed_type
                 chv_note_references(row.u64(), value, carried, summary, table)
                 if placed_type.refers and not is_part:
@@ -297,7 +343,7 @@ extend Semantic:
         # reference.
         def chv_with_stored_behind(value: Ast::Expr, part: CHVCarriedSets, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> CHVCarriedSets:
             can Memory.Allocate, Abort.Panic:
-                return part if carried.references.count == 0 or not chv_carried_type(value, carried, table).refers
+                return part if carried.references.rows.count == 0 or not chv_carried_type(value, carried, table).refers
                 for place in chv_places(value, carried, summary, table) |sets: CHVCarriedSets = part| -> sets:
                     sets <- chv_joined(sets, chv_lying_in(0, carried.names[place].sets))
 
@@ -324,7 +370,7 @@ extend Semantic:
         # Binds what the references of each of PARAMETERS lead to. The place behind one stands for all
         # that further references lead to as well.
         def chv_bind_behind(parameters: darray[Ast::ParamDecl], module: sview, holders: CHVHolders&, carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 for position, parameter in parameters.enumerate() |carried|:
                     continue if not chv_leads_to_storage(parameter.type_expression, module, holders.leading, true, table)
                     row: usize = chv_bind("", CHVCarriedSets{}, CHVPlacedType{}, carried)
