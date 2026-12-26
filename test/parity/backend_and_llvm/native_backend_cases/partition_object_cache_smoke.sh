@@ -12,7 +12,9 @@
 # 5. A function that calls three heavy helpers of its own makes a chain of single callers over
 #    40,000 instructions. The cached emission cuts it at the helpers, so no partition holds
 #    more than 40,000 there either.
-# 6. Another optimisation level, or another LLVM option from the environment, takes nothing from
+# 6. A type that is added in front of the others misses only the partition of its own functions: the
+#    names of tuples and of the payloads of packed enums do not count the types before them.
+# 7. Another optimisation level, or another LLVM option from the environment, takes nothing from
 #    the cache.
 #
 # It also runs the unit tests of the rebuild's side of the cache (stage1_part_cache.py).
@@ -181,4 +183,68 @@ heaviest_chain="$(sed -E 's/.*, ([0-9]+) instructions.*/\1/' "$WORK/chain.o.log"
     cat "$WORK/chain.o.out" >&2
     exit 1
 }
-echo "partition object cache smoke: ok ($parts partitions; an edit missed $misses; the heaviest chain partition holds $heaviest_chain instructions)"
+
+# write_typed_program PATH ADDED: 64 functions of about 1,400 instructions that each read a packed
+# enum's payload and give a tuple. ADDED=yes puts another enum and another tuple in front of them.
+write_typed_program() {
+    local path="$1" added="$2" f k
+    {
+        if [[ "$added" == yes ]]; then
+            echo "module Added:"
+            echo "    packed enum Mark:"
+            echo "        Point(across: i64, up: f64)"
+            echo
+            echo "    def marked(x: i64) -> (place: f64, seen: bool):"
+            echo "        (x.f64(), x > 1)"
+            echo
+        fi
+        echo "module Typed:"
+        echo "    packed enum Shape:"
+        echo "        Box(width: i64, height: i64)"
+        echo "        Bar(length: i64, depth: i64, weight: i64)"
+        echo
+        for f in $(seq 0 63); do
+            echo "    def step_$f(shape: Shape, x: i64) -> (sum: i64, large: bool):"
+            echo "        v: mutable i64 = match shape:"
+            echo "            Shape.Box(width, height): width * height + x"
+            echo "            Shape.Bar(length, depth, weight): length + depth * weight + x"
+            for k in $(seq 1 90); do
+                echo "        v <- (v * $(( k % 13 + 2 )) + $(( f + k ))) % 1000003"
+            done
+            echo "        (v, v > 9)"
+            echo
+        done
+        # A second caller of each, so that they are no chain of single callers.
+        echo "    def again(shape: Shape, x: i64) -> i64:"
+        echo "        total: mutable i64 = x"
+        for f in $(seq 0 63); do
+            echo "        total <- total + step_$f(shape, total % 89).sum"
+        done
+        echo "        total"
+        echo
+        echo "def main() -> i64:"
+        [[ "$added" == yes ]] && echo "    return 1 if not Added::marked(5).seen"
+        echo "    total: mutable i64 = 0"
+        echo "    region shapes(4096):"
+        echo "        store: Typed::Shape.Store[Local] = Typed::Shape.Store(shapes)"
+        echo "        in store:"
+        echo "            box: Typed::Shape = new Typed::Shape.Box(width: 3, height: 4)"
+        for f in $(seq 0 63); do
+            echo "            total <- total + Typed::step_$f(box, total % 97).sum"
+        done
+        echo "            total <- total + Typed::again(box, total % 83)"
+        echo "    total % 100"
+    } > "$path"
+}
+write_typed_program "$WORK/typed.elisa" no
+build "$WORK/typed-cache" "$WORK/typed.o" "$WORK/typed.elisa"
+typed_parts="$(wc -l < "$WORK/typed.o.log" | tr -d ' ')"
+write_typed_program "$WORK/typed.elisa" yes
+build "$WORK/typed-cache" "$WORK/typed-added.o" "$WORK/typed.elisa"
+typed_misses="$(count miss "$WORK/typed-added.o.log")"
+(( typed_parts >= 4 && typed_misses <= 2 )) || {
+    echo "partition object cache smoke: a new type missed $typed_misses of $typed_parts partitions:" >&2
+    cat "$WORK/typed-added.o.out" >&2
+    exit 1
+}
+echo "partition object cache smoke: ok ($parts partitions; an edit missed $misses, a new type $typed_misses of $typed_parts; the heaviest chain partition holds $heaviest_chain instructions)"

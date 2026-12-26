@@ -39,7 +39,8 @@ The rebuild adds a digest of the bootstrap's emitter, which is what a partition 
 after its key is taken:
 
 - the definitions under `src/backend` and in the standard library that the emitter uses, directly
-  or through each other, without their comments. `stage1_part_cache.py` begins at the functions
+  or through each other, without their comments, from the files that the compiler includes. A
+  file of the standard library that it does not include costs no misses. `stage1_part_cache.py` begins at the functions
   that run once the key is taken and at those that set up the target machine and LLVM's options
   (`EMITTER_ROOTS`), and follows names: a definition that only shares its name with one in use
   counts too, which costs misses and never a wrong object. A name that brings in much of the code
@@ -83,6 +84,10 @@ changes few partitions:
   declarations, constants and imported bodies its functions reach (`part_cache_clone`,
   `part_cache_trim`), and the local constants it copies lose their names, which count up in the
   order the whole module created them.
+- **Types are named by what they hold.** The LLVM type of a packed enum's payload has the name of
+  the enum and the variant, and that of a tuple the labels and the kinds of its elements
+  (`record_type_name`). A number would change with every type that is added in front, and with it
+  the bitcode of each partition that uses a later one.
 - **Bridge names come from symbol names.** A local function that another partition calls gets
   a hidden global name, `elisa.part.n.<its name>`, rather than a name from its position in the
   module (`part_push_bridge_name`).
