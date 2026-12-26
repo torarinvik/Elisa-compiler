@@ -9,7 +9,8 @@ statements between there and the part's place. The result is the serial one, or 
 - the part asks whether a type row exists, without interning it, only through the functions that
   keep note of a miss (src/semantic/resolution/types/asked_types.elisa);
 - no statement between the fork and the part's place writes a table field that the part reads, and
-  no statement after the part reads one that the part writes, other than the fields below.
+  no statement after the part reads one that the part writes, other than the fields below and those
+  that the part's fork sends (src/semantic/semantic_api/forked_effects.elisa).
 """
 import re
 
@@ -35,6 +36,20 @@ WORKING_FIELDS = {
     # Indexes and rows worked out from facts that no check changes.
     "function_rows", "shared_function_keys", "assignment_types", "parallel_diagnostic_text",
 }
+
+# The parts whose forks send tables, with the function that names these.
+SENDING = {"Effects": "exchange_effect_facts"}
+SENT_RE = re.compile(r"^\s*table\.(\w+)(?:\.\w+)* <- exchanged_\w+\(")
+# Indexes that the function above builds again from the tables sent, by the function that builds each.
+REBUILT = {
+    "index_effect_owner_rows": {"effect_owner_heads", "effect_owner_next", "effect_owner_tails", "effect_owner_indexed"},
+    "index_effect_source_rows": {"effect_source_heads", "effect_source_next", "effect_source_tails", "effect_source_indexed"},
+    "index_canonical_offsets": {"effect_canonical_offset_heads", "effect_canonical_offset_next"},
+}
+# Functions that only a fork runs, to fill for itself what checks between its beginning and its place
+# note. They drop the diagnostics of these checks, so what a check reads of earlier ones decides
+# nothing.
+QUIET = {"note_facts_for_effects"}
 
 # What a working field holds beside its rows: results that a check notes in it for later ones.
 NOTED_IN_WORKING_FIELDS = ("received", "literals", "local_names", "threaded_assignments", "zipped_sources", "narrowed_names")
@@ -125,6 +140,13 @@ def heeded_kinds(defs, name):
     return kinds
 
 
+def sent_fields(defs, part):
+    """The fields that the fork of PART sends, and those that are built again from them."""
+    lines = list(windows.code_lines(defs, SENDING[part])) if part in SENDING else []
+    sent = {match.group(1) for line in lines for match in [SENT_RE.match(line)] if match}
+    return sent.union(*(fields for name, fields in REBUILT.items() if any(name + "(" in line for line in lines)))
+
+
 def part_problems(info, defs, source_lines, start, end, arms, runtime, defaults):
     """Every reason a part that ran ahead may differ from a serial run without being run again."""
     entries = windows.pipeline_entries(source_lines, start, end, arms)
@@ -169,9 +191,14 @@ def part_problems(info, defs, source_lines, start, end, arms, runtime, defaults)
             problems.append(f"part {name} must be begun once and then have its place")
             continue
         inside = reached(statements)
-        between = reached(range(fork, place))
+        silent = [index for index in range(len(entries)) if QUIET & set(windows.functions_of(entries[index], info))]
+        # The part has these from its own silent run.
+        made = reached(set(silent) & set(statements))
+        between = reached(set(range(fork, place)) - set(silent))
         earlier = emitted(reached(range(place)))
         for statement in statements:
+            if statement in silent:
+                continue
             checks = reached([statement])
             for function in sorted(checks):
                 if (kinds := heeded_kinds(defs, function)) is None:
@@ -189,16 +216,16 @@ def part_problems(info, defs, source_lines, start, end, arms, runtime, defaults)
         for noted in NOTED_IN_WORKING_FIELDS:
             note = re.compile(r"assignment_types\.(?:\w+\.)*" + noted + r"(?: <-|\.push\()")
             ask = re.compile(r"assignment_types\.(?:\w+\.)*" + noted + r"\b")
-            if any(note.search(line) for function in between for line in windows.code_lines(defs, function)):
+            if not any(note.search(line) for function in made for line in windows.code_lines(defs, function)) and any(note.search(line) for function in between for line in windows.code_lines(defs, function)):
                 for function in sorted(inside):
                     if any(ask.search(line) for line in windows.code_lines(defs, function)):
                         problems.append(f"part {name}: {function} reads assignment_types.{noted}, which a statement after its fork notes")
         # What the pipeline itself stores between the fork and the place.
         stored = {field for index in range(fork, place) for field in STORED_RE.findall(entries[index][3])} - {"diagnostics"} - WORKING_FIELDS
-        for field in sorted(written(between) | stored):
+        for field in sorted((written(between) | stored) - written(made)):
             if found := readers(field, inside):
                 problems.append(f"part {name}: {found[0]} reads {field}, which a statement after its fork writes")
-        for field in sorted(written(inside)):
+        for field in sorted(written(inside - made | reached(set(statements) - set(silent))) - sent_fields(defs, name)):
             if found := readers(field, reached(range(statements[-1] + 1, len(entries))) | outside):
                 problems.append(f"part {name} writes {field}, which {found[0]} reads after it")
     return list(dict.fromkeys(problems))

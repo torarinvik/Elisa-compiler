@@ -283,7 +283,7 @@ def with_pipeline(services, problems_of):
             if match:
                 arms[int(match.group(2))] = match.group(1)
     runtime = {name for name, bodies in defs.items()
-               if any(body.get("file", "").endswith(("forked_passes.elisa", "forked_parts.elisa")) for body in bodies)} - {DROP}
+               if any(body.get("file", "").endswith(("forked_passes.elisa", "forked_parts.elisa", "forked_effects.elisa")) for body in bodies)} - {DROP}
     return problems_of(info, defs, source_lines, start, end, arms, runtime, table_defaults(services["ROOT"]))
 
 

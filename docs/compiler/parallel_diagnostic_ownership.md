@@ -92,9 +92,15 @@ while the parent is still busy with the statements before it. `forked_part_ahead
   diagnostics. A serial run adds both at that point too, so the parent never waits before it has done
   its own work.
 
-What stands between the parts runs in the parent, mostly because it reads the effect rows that the
-check of global authority publishes there. `note_shared_facts` works out before the first fork what
-several parts ask for.
+What stands between the parts runs in the parent, mostly because it reads the rows of what each
+function may do. `note_shared_facts` works out before the first fork what several parts ask for.
+
+The part that works these rows out, `PipelinePart.Effects`, takes longest and so begins first. It
+leaves more than type rows and diagnostics: its fork also sends the tables that later statements read,
+which `exchange_effect_facts` (`src/semantic/semantic_api/forked_effects.elisa`) names once for both
+directions. It needs notes that two checks further on make, the types that calls are given and how an
+assignment to a reference is meant. The fork makes them for itself (`note_facts_for_effects`) and
+drops what these checks report; the parent reports it at their own places.
 
 A part does not see what happened after its fork. Where that could matter the parent throws the
 result away and runs the part in place, on the table that a serial run has:
@@ -108,7 +114,8 @@ result away and runs the part in place, on the table that a serial run has:
 `ELISA_STAGE1_TIMINGS=1` prints `sem:part_run_again` with the number of such a part.
 `scripts/semantic_parallel_audit/semantic_parallel_parts.py`, also part of `semantic_parallel_gen.py
 --check`, refuses a part unless `forked_part_heeds` names every kind it reads, it asks for rows only where
-a miss is noted, and no table field but working space passes between a part and the statements beside it.
+a miss is noted, and no table field passes between a part and the statements beside it but working space
+and the tables that the part's fork sends.
 
 ## Evidence and remaining qualification
 
