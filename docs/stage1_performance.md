@@ -432,6 +432,25 @@ summaries of `store_through_summary.elisa` reading each function once and arenas
 chaining larger ones, both compilers in one run: whole check 95.9 -> 55.3 s, resolve_declarations 32.8 -> 3.3 s. The messages
 are the same, byte for byte.
 
+### Copies of helpers that nothing calls
+
+The parser copies an effectful helper for each handler that it may run under. For Elisa Learn's
+networks these copies were four fifths of the generated code: 9,644 functions with 1.15 million
+lines of LLVM IR, of which the exports reach 2,414 functions with 184,000 lines. The body of a copy
+is now generated when something that was generated calls it (`codegen_helper_copies.elisa`). Copies
+for resumable handlers do not wait, because what such a function may not do is found in its body.
+Before, the search for the function of an export also made a list and a region of memory for each
+function of the program, once per export; it now goes through the members of a module as they are.
+
+`-O2 -emit obj` on an Apple M5 with other work running, before and after both changes. The number of
+retired instructions stays the same, since the time went into mapping memory:
+
+| unit | wall | system time |
+| --- | --- | --- |
+| Elisa Learn, networks | 17.9 s to 10.7 s | 5.0 s to 1.0 s |
+| Elisa Learn, `cpu.elisa` | 4.9 s to 4.3 s | 0.4 s to 0.2 s |
+| Elisa Distributed, blocks | 7.4 s to 6.8 s | 0.9 s to 0.4 s |
+
 ### Lists for the parser's effects and for the checks of `try`
 
 The parser asks about its own annotation rows while it copies effect templates. `EffectQuestionRows`
