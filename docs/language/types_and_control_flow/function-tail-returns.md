@@ -17,8 +17,8 @@ def absolute(x: i64) -> i64:
 ```
 
 A final `static if` passes it into its branches too, `static elif` and `static else` among them.
-Only the branch that the target takes counts, so a `static if` without `static else` is no end of
-the function on a target that takes none of its branches:
+A `static if` without `static else` is no end of the function, whatever the target takes, as an `if`
+without `else` is none. So a program that builds on one system builds on the others too:
 
 ```elisa
 def line_end() -> sview:
@@ -33,8 +33,8 @@ time and gives no value.
 
 Any other block that is a value may end in a `static if` as well: an arm of a `match` or `catch`, a
 branch of an `if`, and a block on the right of `=` or `<-`. Its value is the last one of the branch
-that the target takes. Where the target takes none, the block has no value and the program is
-refused, as it is where such an arm ends in an assignment, a declaration or a loop:
+that the target takes. Without a `static else` the program is refused on every target, with the
+words for an `if` without `else` in that place:
 
 ```elisa
 page: i64 = match kind:

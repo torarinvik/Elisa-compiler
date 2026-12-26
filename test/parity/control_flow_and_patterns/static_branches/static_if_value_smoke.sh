@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A value block that ends in a `static if` has the last value of the branch that the target takes.
-# The program ends with the number of the first wrong step. Where the target takes no branch, and
-# where an arm gives no value for another reason, the program is refused.
+# The program ends with the number of the first wrong step. Without a `static else`, and where an
+# arm gives no value for another reason, the program is refused.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -29,36 +29,45 @@ refused() {
     grep -qF -- "$2" "$WORK/$1.log" || { cat "$WORK/$1.log" >&2; fail "$1 is refused with another message"; }
 }
 
-NONE='a `static if` used as a value gives none on this target'
+ELSE='an `if` used as a value must have a final `else`'
 ARM='match expression arm must end with an expression'
+END='may fall through without returning a value'
 
-refused no_branch_in_an_arm "$NONE" <<'ELISA'
+# Without a `static else` each is refused as an `if` without `else` is in its place, whether the
+# target takes the branch or not.
+for system in ELISA_TARGET_OS_WINDOWS ELISA_TARGET_OS_POSIX; do
+    refused "arm_$system" "$ARM" <<ELISA
 def chosen(count: i64) -> i64:
     found: i64 = match count:
         2:
-            static if ELISA_TARGET_OS_WINDOWS:
+            static if $system:
                 7
         _: 3
     found
 ELISA
-refused no_branch_in_a_block "$NONE" <<'ELISA'
+    refused "block_$system" "$ELSE" <<ELISA
 def chosen(count: i64) -> i64:
     found: i64 =
-        static if ELISA_TARGET_OS_WINDOWS:
+        static if $system:
             count
     found
 ELISA
-refused no_branch_in_an_if "$NONE" <<'ELISA'
+    refused "branch_$system" "$ELSE" <<ELISA
 def chosen(count: i64) -> i64:
     found: i64 =
         if count > 1:
-            static if ELISA_TARGET_OS_WINDOWS:
+            static if $system:
                 count
         else:
             3
     found
 ELISA
-refused no_branch_in_a_catch "$NONE" <<'ELISA'
+    refused "function_$system" "$END" <<ELISA
+def chosen(count: i64) -> i64:
+    static if $system:
+        count
+ELISA
+    refused "catch_$system" "$ARM" <<ELISA
 error Refusal:
     Wrong
 
@@ -67,12 +76,14 @@ def limited(count: i64) -> i64 error[Refusal]:
     count
 
 def chosen(count: i64) -> i64:
-    return catch limited(count):
+    found: i64 = catch limited(count):
         value: value
         Refusal.Wrong:
-            static if ELISA_TARGET_OS_WINDOWS:
+            static if $system:
                 count
+    found
 ELISA
+done
 refused value_of_another_type 'expects i64' <<'ELISA'
 def chosen(count: i64) -> i64:
     found: i64 =
