@@ -19,16 +19,20 @@ extend Backend:
             target_names: mutable darray[sview @source] = []
             target_types: mutable darray[ValueType] = []
             target_slots: mutable darray[LLVMValueRef] = []
-            for target in targets |target_names, target_types, target_slots, local_scope, structs|:
+            writes_references: mutable bool = false
+            for target in targets |target_names, target_types, target_slots, writes_references, local_scope, structs, generics|:
                 if target is Expr.Ident(target_name, _):
                     target_names.push(target_name)
-                    target_types.push(lookup_type(local_scope, target_name) if operator == TokenKind.LArrow else unmodeled_type())
+                    kept_type: ValueType = lookup_type(local_scope, target_name) if operator == TokenKind.LArrow else unmodeled_type()
+                    is_through: bool = operator == TokenKind.LArrow and target_name != "_" and is_written_through(target_name, kept_type, value_expression, target_names.count - 1, local_scope, fns, structs, generics)
+                    writes_references <- writes_references or is_through
+                    target_types.push(ref_target_of(kept_type, structs) if is_through else kept_type)
                     # A fresh `=` target has no slot until its branch yields;
                     # the branch emitter replaces this pointer before reading it.
                     target_slot: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
                     if operator == TokenKind.LArrow and target_name != "_":
                         if lookup_slot(local_scope, target_name) is existing_slot:
-                            target_slot <- existing_slot
+                            target_slot <- LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), existing_slot, "ref.assign.ptr") if is_through else existing_slot
                         else:
                             return EmitStatus.Declined
                     target_slots.push(target_slot)
@@ -56,6 +60,7 @@ extend Backend:
                     branch_have_slots.push(operator == TokenKind.LArrow and branch_target_name != "_")
                 branch_status: EmitStatus = emit_tuple_value_into_slots(value_expression, target_names, target_types, target_slots, branch_have_slots, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 if branch_status == EmitStatus.Open and operator == TokenKind.LArrow:
+                    clear_all_local_callable_aliases(local_scope) if writes_references
                     for branch_target_name in target_names:
                         clear_local_callable_aliases(local_scope, branch_target_name)
                     return assign_tuple_places(targets, target_types, target_slots, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
@@ -77,14 +82,20 @@ extend Backend:
                 is_done: mutable darray[bool] = []
                 for index in 0..<elements.count |status, values, is_done, target_types, local_scope, structs, generics|:
                     continue if status != EmitStatus.Open
+                    if restates_target(elements[index], target_names[index], target_slots[index], local_scope):
+                        values.push(target_slots[index])
+                        is_done.push(true)
+                        continue
+                    is_changed: bool = operator == TokenKind.LArrow and changes_target(elements[index], target_names[index], target_slots[index], local_scope, fns, structs, generics)
+                    wanted_type: ValueType = wanted_element_type(elements[index], target_names[index], is_changed, target_types[index], local_scope, fns, structs, generics)
                     # An untyped literal takes stage0's i64 or f64 default, as in the slot path.
-                    element_type: ValueType = tuple_element_type(elements[index], target_types[index], local_scope, fns, structs, generics, runtime)
+                    element_type: ValueType = tuple_element_type(elements[index], wanted_type, local_scope, fns, structs, generics, runtime)
                     target_types[index] <- copied_type(element_type)
                     if element_type.kind == TypeKind.Unmodeled:
                         status <- EmitStatus.Declined
                     elif (emit_expression_coerced(elements[index], element_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is element_value:
                         values.push(element_value)
-                        is_done.push(target_names[index] == "_" or is_changed_in_place(element_value, elements[index], target_names[index], target_slots[index], element_type, local_scope, structs))
+                        is_done.push(target_names[index] == "_" or is_changed or is_changed_in_place(element_value, elements[index], target_names[index], target_slots[index], element_type, local_scope, structs))
                         status <- EmitStatus.Declined if not is_done[index] and not fits_its_place(element_value, elements[index], element_type, structs, ctx)
                     else:
                         status <- EmitStatus.Declined
@@ -96,6 +107,7 @@ extend Backend:
                     structs.loops.soa_row_binder_bases <- structs.loops.soa_row_binder_bases.truncate(soa_mark)
                     structs.loops.soa_row_binder_indexes <- structs.loops.soa_row_binder_indexes.truncate(soa_mark)
                 return EmitStatus.Declined if status != EmitStatus.Open
+                clear_all_local_callable_aliases(local_scope) if writes_references
                 for index in 0..<targets.count |local_scope, structs|:
                     continue if is_done[index]
                     if operator == TokenKind.LArrow:
@@ -162,13 +174,20 @@ extend Backend:
                     slot_declined: mutable bool = false
                     for slot_index in 0..<slot_elements.count |slot_values, is_done, slot_declined, types, local_scope, structs, generics|:
                         continue if slot_declined
-                        types[slot_index] <- tuple_element_type(slot_elements[slot_index], types[slot_index], local_scope, fns, structs, generics, runtime)
-                        slot_declined <- true if types[slot_index].kind == TypeKind.Unmodeled
+                        if restates_target(slot_elements[slot_index], names[slot_index], slots[slot_index], local_scope):
+                            slot_values.push(slots[slot_index])
+                            is_done.push(true)
+                            continue
+                        is_changed: bool = changes_target(slot_elements[slot_index], names[slot_index], slots[slot_index], local_scope, fns, structs, generics)
+                        wanted_type: ValueType = wanted_element_type(slot_elements[slot_index], names[slot_index], is_changed, types[slot_index], local_scope, fns, structs, generics)
+                        slot_type: ValueType = tuple_element_type(slot_elements[slot_index], wanted_type, local_scope, fns, structs, generics, runtime)
+                        types[slot_index] <- copied_type(slot_type) if not is_changed
+                        slot_declined <- true if slot_type.kind == TypeKind.Unmodeled
                         continue if slot_declined
-                        if (emit_expression_coerced(slot_elements[slot_index], types[slot_index], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is slot_value:
+                        if (emit_expression_coerced(slot_elements[slot_index], slot_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is slot_value:
                             slot_values.push(slot_value)
-                            is_done.push(names[slot_index] == "_" or is_changed_in_place(slot_value, slot_elements[slot_index], names[slot_index], slots[slot_index], types[slot_index], local_scope, structs))
-                            slot_declined <- not is_done[slot_index] and not fits_its_place(slot_value, slot_elements[slot_index], types[slot_index], structs, ctx)
+                            is_done.push(names[slot_index] == "_" or is_changed or is_changed_in_place(slot_value, slot_elements[slot_index], names[slot_index], slots[slot_index], slot_type, local_scope, structs))
+                            slot_declined <- not is_done[slot_index] and not fits_its_place(slot_value, slot_elements[slot_index], slot_type, structs, ctx)
                         else:
                             slot_declined <- true
                     return EmitStatus.Declined if slot_declined

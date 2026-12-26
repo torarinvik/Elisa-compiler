@@ -37,3 +37,6 @@ def next_byte(base: u8&) -> i32:
 A `# strict` file must grant `Unsafe.PointerArithmetic` around it. The other operand has to
 be an integer: two byte references never form an address computation, so `left - right`
 above needs no grant.
+
+A `mutable u8&` takes a byte and no address, so `count <- count + 1` is refused, and so is
+`count, wide <- count + 1, 3`. `count[0] + 1` is the byte plus one.
