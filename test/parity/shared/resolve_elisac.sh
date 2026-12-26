@@ -27,7 +27,8 @@ else
 	ELISACORE_BIN="${ELISAC_OUT:-$ELISA_CORE/compiler/bin/elisac}"
 	REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 	mkdir -p "$(dirname "$ELISACORE_BIN")"
-	if env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 ELISA_CORE="$ELISA_CORE" python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" check --root "$ELISA_CORE/compiler" --binary "$ELISACORE_BIN" >/dev/null 2>&1; then
+	source "$REPO_ROOT/test/parity/shared/stage0_build_environment.sh"
+	if "${stage0_build_environment[@]}" python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" check --root "$ELISA_CORE/compiler" --binary "$ELISACORE_BIN" >/dev/null 2>&1; then
 		echo "Stage0 provenance is current: $ELISACORE_BIN" >&2
 	else
 		echo "building latest elisac from $ELISA_CORE/compiler -> $ELISACORE_BIN" >&2
@@ -35,7 +36,7 @@ else
 		if [[ "${ELISA_REBUILD_SUPERVISED:-0}" != 1 ]]; then
 			_stage0_rebuild=(bash "$REPO_ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage0-root "$ELISA_CORE/compiler" "${_stage0_rebuild[@]}")
 		fi
-		env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 ELISA_CORE="$ELISA_CORE" \
+		"${stage0_build_environment[@]}" \
 			ELISA_REBUILD_SUPERVISED="${ELISA_REBUILD_SUPERVISED:-0}" ELISA_REBUILD_PROFILE="${ELISA_REBUILD_PROFILE:-0}" \
 			"${_stage0_rebuild[@]}" || exit 2
 		unset _stage0_rebuild
