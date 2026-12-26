@@ -32,7 +32,8 @@ class RunWithTimeoutTests(unittest.TestCase):
             patch.object(run_with_timeout.subprocess, "Popen", return_value=process),
             patch.object(run_with_timeout.signal, "signal"),
             patch.object(run_with_timeout, "_wait_for_exit", side_effect=subprocess.TimeoutExpired(["compiler"], 5)),
-            patch.object(run_with_timeout.os, "killpg", side_effect=[PermissionError(), ProcessLookupError()]),
+            patch.object(run_with_timeout, "_kill_descendants"),
+            patch.object(run_with_timeout.os, "killpg", side_effect=[None, PermissionError(), ProcessLookupError()]),
         ):
             self.assertEqual(run_with_timeout.run(["compiler"], 5), 124)
         process.kill.assert_called_once()
@@ -45,6 +46,7 @@ class RunWithTimeoutTests(unittest.TestCase):
             patch.object(run_with_timeout.subprocess, "Popen", return_value=process),
             patch.object(run_with_timeout.signal, "signal"),
             patch.object(run_with_timeout, "_wait_for_exit", side_effect=subprocess.TimeoutExpired(["compiler"], 5)),
+            patch.object(run_with_timeout, "_kill_descendants"),
             patch.object(run_with_timeout.os, "killpg", side_effect=PermissionError()),
         ):
             self.assertEqual(run_with_timeout.run(["compiler"], 5), 125)
@@ -84,6 +86,19 @@ class RunWithTimeoutTests(unittest.TestCase):
             self.assertIn("deadline exceeded (0.1s)", result.stderr)
             time.sleep(0.7)
             self.assertFalse(marker.exists(), "a descendant survived the process-group timeout")
+
+    def test_timeout_reaches_a_descendant_in_a_session_of_its_own(self) -> None:
+        # As a rebuild starts its seed: under a second runner, which has a session of its own.
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / "child-finished"
+            child = "import pathlib,sys,time; time.sleep(1.5); pathlib.Path(sys.argv[1]).write_text('alive')"
+            result = subprocess.run(
+                [sys.executable, str(RUNNER), "0.7", "--", sys.executable, str(RUNNER), "10", "--", sys.executable, "-c", child, str(marker)],
+                capture_output=True, text=True, check=False, timeout=5,
+            )
+            self.assertEqual(result.returncode, 124, result.stderr)
+            time.sleep(1.6)
+            self.assertFalse(marker.exists(), "a descendant in another session survived the timeout")
 
     def test_parent_signal_terminates_nested_process_group(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
