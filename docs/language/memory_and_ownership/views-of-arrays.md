@@ -59,6 +59,30 @@ def copied(part: view[i64]) -> darray[i64] can[Memory.Allocate]:
     [value for value in part]
 ```
 
+## A view must not outlast what it sees
+
+What a function makes ends with it, unless it is returned or moved to the caller. The compiler
+refuses to leave a view of it behind, where the caller would read memory that has been freed:
+
+```elisa
+struct Kept:
+    mutable values: view[i64]
+
+def keep(kept: mutable Kept&, list: darray[i64]&) -> void:
+    kept.values <- list[:]           # fine: the list is the caller's
+
+def fill(kept: mutable Kept&) -> void can[Memory.Allocate, Abort.Panic]:
+    made: darray[i64] = [5, 6]
+    kept.values <- made[:]           # refused
+    kept <- Kept{values: made[:]}    # refused: the same store, as a whole value
+    keep(kept, made)                 # refused: `keep` leaves a view of `made` in `kept`
+```
+
+It does not matter how the value is written (a struct, a tuple, an enum, an optional, an `if`, a
+`match`, a call's result), nor how many calls lie between, and a global counts as the caller's.
+A call through a function value is judged as if the function kept whatever it is given.
+Store a copy instead, in a field that owns it: `darray[i64]` for `view[i64]`, `dstr` for `sview`.
+
 ## Views that may write
 
 A `view[T]` only reads the elements it sees. A `mutable view[T]` may write them too. A slice
