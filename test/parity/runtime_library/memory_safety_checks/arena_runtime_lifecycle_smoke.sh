@@ -17,7 +17,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-arena-lifecycle.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 ulimit -c 0 || true
 
-for case_name in arena_lifetime_evidence arena_reuse_identity arena_rewind_lifecycle arena_tail_capacity arena_adopt_reuse_indices arena_free_hint_lifecycle arena_fixed_reuse_after_hint_displacement arena_lone_arrays; do
+for case_name in arena_lifetime_evidence arena_reuse_identity arena_rewind_lifecycle arena_tail_capacity arena_adopt_reuse_indices arena_free_hint_lifecycle arena_fixed_reuse_after_hint_displacement arena_lone_arrays arena_small_tables; do
     source_file="$ROOT/test/repro/regions_and_arenas/arena_runtime/$case_name.elisa"
     stage1_executable="$WORK/$case_name.stage1"
     stage0_archive="$WORK/$case_name.stage0.a"

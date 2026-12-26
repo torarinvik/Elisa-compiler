@@ -58,6 +58,10 @@ once into a block of its own with room for sixteen times that size, and grows th
 (`elisacore_std/arena_alloc_realloc.elisa`, "Lone arrays"). The room is address space only, so
 this holds for 64-bit targets whose blocks come from `mmap`.
 
+The table of a dictionary or a set is an ordinary allocation of its arena while it has at most
+4 KiB. A larger one stands on a stack of its own, a block of the arena, and changes places with a
+second one each time it grows (`elisacore_std/arena_lifecycle.elisa`, "Collection stacks").
+
 ## What the 2026-09-26 fixes were, in these terms
 
 Each fix restores the invariant at one decision point:
