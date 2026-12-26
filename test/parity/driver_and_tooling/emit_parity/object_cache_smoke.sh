@@ -156,6 +156,28 @@ damaged replaced
 if checked; then fail "the comparison accepted another object"; fi
 grep -q "the object cache has another object than" "$work/log" || { cat "$work/log" >&2; fail "the comparison did not say why"; }
 
+# The C code between Python and a module is compiled once, and again when the module offers something
+# else. What is kept is what clang makes: the comparison would refuse another object.
+module_built() {
+    ELISA_STAGE1_OBJECT_CACHE_DIR="$cache" ELISA_CLANG="$work/clang" "$ELISAC" -O2 -emit pymodule-so -o "$work/kept.so" "$work/kept.elisa" > "$work/log" 2>&1
+}
+write_module() {
+    printf 'def %s(number: i64) -> i64:\n    number * %s\nexport pymodule kept:\n    fn %s\n' "$1" "$2" "$1" > "$work/kept.elisa"
+}
+if command -v python3 > /dev/null && real_clang="$(command -v "${ELISA_CLANG:-clang}")"; then
+    printf '#!/bin/sh\ncase " $* " in *" -c "*module.c*) echo compiled >> "%s/compiled";; esac\nexec "%s" "$@"\n' "$work" "$real_clang" > "$work/clang"
+    chmod +x "$work/clang"
+    rm -rf "$cache" && : > "$work/compiled"
+    for step in "scaled 2 6 1" "scaled 5 15 1" "enlarged 5 15 2" "scaled 2 6 2"; do
+        read -r name factor result times <<< "$step"
+        write_module "$name" "$factor"
+        module_built || { cat "$work/log" >&2; fail "the module with $name was not built"; }
+        [[ "$(cd "$work" && python3 -c "import kept; print(kept.$name(3))")" == "$result" ]] || fail "$name of the module gave another result"
+        [[ "$(wc -l < "$work/compiled" | tr -d ' ')" == "$times" ]] || fail "$step: the C code was compiled $(wc -l < "$work/compiled") times"
+    done
+    ELISA_STAGE1_OBJECT_CACHE_CHECK=1 module_built || { cat "$work/log" >&2; fail "the comparison refused the right C object"; }
+fi
+
 # Of one source and target the last four objects stay, and nothing else is left behind.
 rm -rf "$cache"
 for factor in 2 3 4 5 6 7; do
