@@ -5,12 +5,13 @@ Follows the views of a function's parameters, and those of its own storage, thro
 extend Semantic:
     private:
         # Adds what the call CALLEE(ARGUMENTS) at POSITION stores in the values it is given.
-        def chv_follow_call(callee: Ast::Expr, arguments: darray[Ast::Expr], position: Ast::Pos, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+        def chv_follow_call(callee: Ast::Expr, arguments: darray[Ast::Expr], labels: darray[sview], position: Ast::Pos, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 called: (rows: darray[sview], given: darray[Ast::Expr]) = chv_called_rows(callee, arguments, carried, summary, table)
                 if called.rows.count > 0:
                     for name in called.rows |carried|:
                         carried.called.push(name_hash(name))
+                    chv_note_lent_arguments(callee, arguments, labels, carried, table)
                     for target in 0..<called.given.count |carried, reference_sites|:
                         for source in 0..<called.given.count |carried, reference_sites|:
                             continue if source == target
@@ -66,13 +67,15 @@ extend Semantic:
         # Adds what METHOD adds of ARGUMENTS to the collection RECEIVER.
         def chv_follow_addition(receiver: Ast::Expr, method: sview, arguments: darray[Ast::Expr], carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
-                collection: u32 = chv_carried_type(receiver, carried, table).type_id
+                collection_type: CHVPlacedType = chv_carried_type(receiver, carried, table)
+                collection: u32 = collection_type.type_id
                 row: usize = chv_starting_row(receiver, carried)
                 places: darray[usize] = chv_places(receiver, carried, summary, table)
                 stored_in: darray[usize] = places if places.count > 0 or row == carried.names.count else chv_places_of_name(row, carried)
                 return if stored_in.count == 0 or (collection != 0 and bam_type_is_proven_reference_free_cached(collection, reference_sites, table))
                 copies: bool = method in {"extend", "append_many"}
-                for argument in arguments |carried, reference_sites|:
+                for position, argument in arguments.enumerate() |carried, reference_sites|:
+                    chv_note_lent(argument, chv_added_place(collection_type, method, position, arguments.count, table), carried, table)
                     added: CHVCarriedSets = chv_carried_by(chv_copied(argument, carried, table) if copies else argument, carried, summary, reference_sites, table)
                     for place in stored_in |carried|:
                         chv_note_references(place.u64(), argument, carried, summary, table)
@@ -95,8 +98,8 @@ extend Semantic:
                 match expression:
                     Expr.Ident(_, _) | Expr.IntLit(_, _) | Expr.StringLit(_, _):
                         return
-                    Expr.Call(callee, arguments, _, position):
-                        chv_follow_call(callee, arguments, position, carried, summary, reference_sites, table)
+                    Expr.Call(callee, arguments, labels, position):
+                        chv_follow_call(callee, arguments, labels, position, carried, summary, reference_sites, table)
                     Expr.Comprehension(variable, iterable, condition, body, position, _):
                         chv_follow_expression(iterable, carried, summary, reference_sites, table)
                         outside: usize = carried.reaching.count
@@ -189,6 +192,7 @@ extend Semantic:
                                 for part_target in targets |carried, reference_sites, table|:
                                     chv_follow_store(part_target, defines, value, carried, summary, reference_sites, table)
                     _:
+                        chv_note_lent(value, chv_target_place(target, carried, table), carried, table)
                         sets: CHVCarriedSets = chv_located(value, carried, summary, reference_sites, table)
                         chv_carry_into(target, defines and not chv_is_given_to(value, target, carried), value, sets, carried, summary, reference_sites, table)
 
@@ -209,7 +213,7 @@ extend Semantic:
                 places: darray[usize] = chv_places_stored_in(target, carried, summary, table) if name == "" else []
                 if row == carried.names.count and name == "" and places.count == 0:
                     # A place without a name, as in `place_at(address).values <- values`.
-                    chv_add_escape(chv_stored(sets, value_type), CHVEscape{position: chv_escape_position(value)}, carried) if chv_outlasts(target, carried, summary, reference_sites, table)
+                    chv_add_escape(chv_stored_of(value, sets, carried, table), CHVEscape{position: chv_escape_position(value)}, carried) if chv_outlasts(target, carried, summary, reference_sites, table)
                     return
                 if name != "" and (defines or row == carried.names.count):
                     return if name == "_"
@@ -228,7 +232,7 @@ extend Semantic:
                 type_id: u32 = chv_carried_type(target, carried, table).type_id
                 return if type_id != 0 and bam_type_is_proven_reference_free_cached(type_id, reference_sites, table)
                 stored_in: darray[usize] = places if places.count > 0 else chv_places_of_name(row, carried)
-                chv_store_in_places(stored_in, chv_stored(sets, value_type), CHVEscape{position: chv_escape_position(value)}, carried)
+                chv_store_in_places(stored_in, chv_stored_of(value, sets, carried, table), CHVEscape{position: chv_escape_position(value)}, carried)
                 for place in stored_in |carried|:
                     chv_note_references(place.u64(), value, carried, summary, table)
                     if target is Expr.Field(object, field, _):
@@ -260,12 +264,15 @@ extend Semantic:
                     _: false
                 row: usize = chv_bind(name, sets, placed_type, carried)
                 carried.names[row].function <- value if names_function
+                # A value whose type is not known may be a reference.
+                carried.names[row].is_framed <- chv_is_plain(placed_type)
 
         # Declares NAME in LINE with the type TYPE_EXPRESSION, or that of VALUE. A name declared as a
         # reference, or as the address of a place, stands for that place.
         def chv_follow_declaration(name: sview, type_expression: Ast::Expr, value: Ast::Expr, line: u32, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 declared: u32 = bam_strip_ref(annotation_type_id(type_expression, table), table)
+                chv_note_lent(value, CHVWrittenType{type_id: declared, module: carried.module}, carried, table)
                 value_type: CHVPlacedType = chv_carried_type(value, carried, table)
                 placed_type: CHVPlacedType = chv_placed(declared, carried.module, table) if declared != 0 else value_type
                 is_address: bool = value is Expr.Unary(operator, _, _) and operator == TokenKind.Ampersand
@@ -303,6 +310,7 @@ extend Semantic:
                     is_element: bool = names.count == 1 or (counts and position == 1)
                     row: usize = chv_bind(name, sets, element if is_element else CHVPlacedType{}, carried)
                     carried.names[row].place <- place if refers
+                    carried.names[row].is_framed <- is_element and not is_changed_in_place and chv_is_plain(element)
                     chv_note_binding(row, iterated, true, carried, summary, table)
 
         def chv_follow_statements(statements: darray[Ast::Stmt], carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
@@ -336,6 +344,7 @@ extend Semantic:
                         Stmt.Return(returned, _):
                             if returned is value:
                                 chv_follow_expression(value, carried, summary, reference_sites, table)
+                                chv_note_lent(value, carried.returned_type, carried, table)
                                 chv_follow_returned(value, carried, summary, reference_sites, table)
                         Stmt.Match(scrutinee, arms, _):
                             chv_follow_expression(scrutinee, carried, summary, reference_sites, table)
@@ -365,8 +374,8 @@ extend Semantic:
                         Decl.Func(name: name, params: parameters, return_type: return_type, body: body, pos: position, _):
                             if name != "" and name != "_" and parameters.count < CHV_GLOBALS:
                                 own_name: sview @source = sts_own_name(summary, function_declaration_id(table, name, position.offset).value)
-                                returns_reference: bool = type_marker_present_here(declared_return, TokenKind.Ampersand) if return_type is declared_return else false
-                                carriers.push(CHVCarrier{module: module, name: name, own_name: own_name, position: position, parameters: parameters, returns_reference: returns_reference, body: body})
+                                returned: Ast::Expr @source = declared_return if return_type is declared_return else Ast::Expr.Absent
+                                carriers.push(CHVCarrier{module: module, name: name, own_name: own_name, position: position, parameters: parameters, return_type: returned, body: body})
                         Decl.Module(inner, body, _):
                             chv_collect_carriers(body, inner, carriers, summary, table)
                         Decl.Scoped(body, _):
@@ -388,12 +397,14 @@ extend Semantic:
         # Follows the views of CARRIER until no name holds more of them.
         def chv_followed(carrier: CHVCarrier&, globals: darray[CHVKeptGlobal]&, holders: CHVHolders&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> CHVCarriedViews:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
-                carried: mutable CHVCarriedViews = CHVCarriedViews{module: carrier.module, parameters: carrier.parameters.count, returns_reference: carrier.returns_reference}
+                returned: CHVWrittenType = CHVWrittenType{type_id: annotation_type_id(carrier.return_type, table), module: carrier.module}
+                carried: mutable CHVCarriedViews = CHVCarriedViews{module: carrier.module, parameters: carrier.parameters.count, returned_type: returned}
                 for position, parameter in carrier.parameters.enumerate() |carried, reference_sites, table|:
                     declared: u32 = bam_strip_ref(annotation_type_id(parameter.type_expression, table), table)
                     sets: CHVCarriedSets = chv_parameter_sets(parameter, position, declared, reference_sites, table)
                     row: usize = chv_bind(parameter.name, sets, chv_placed(declared, carrier.module, table), carried)
                     carried.names[row].is_kept <- chv_parameter_keeps_reference(parameter, carrier.module, holders, table)
+                    carried.names[row].is_framed <- not type_marker_present_here(parameter.type_expression, TokenKind.Ampersand) and not type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
                 chv_bind_behind(carrier.parameters, carrier.module, holders, carried, table)
                 for kept in globals |carried|:
                     continue if not chv_sees_globals_of(carrier.module, kept.placed_type.module)
@@ -423,6 +434,7 @@ extend Semantic:
                     for rows in [carrier.name, carrier.own_name] |summary, added|:
                         added <- chv_add_row(sts_stored_view_key(rows, target, given), summary) or added if rows != "" and (sets.views >> given.u64()) & 1 != 0
                         added <- chv_add_row(sts_viewed_storage_key(rows, target, given), summary) or added if rows != "" and (sets.viewed >> given.u64()) & 1 != 0
+                        added <- chv_add_row(sts_referred_place_key(rows, target, given), summary) or added if rows != "" and (sets.referred >> given.u64()) & 1 != 0
 
         # Adds the row KEY to SUMMARY. Returns whether it is new.
         def chv_add_row(key: u64, summary: mutable StoreThroughSummary&) -> bool:

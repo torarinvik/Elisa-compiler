@@ -1,0 +1,194 @@
+"""
+Which parts of a value are stored as references. In
+
+    def keep(table: mutable Table&, list: darray[i64]&) -> void:
+        table.lists.push(list)
+
+`list` is written as a copy of the list would be. Only the type of `table.lists`, a list of
+references, says that it keeps where `list` lies. So the type of the place is followed into the
+value, as far as its literals, blocks and calls reach, and each part that is stored as a reference
+is noted (chv_is_lent). What such a part holds is then a view of what it names.
+"""
+extend Semantic:
+    private:
+        # A type as it is written in MODULE, with the reference that it may be.
+        struct CHVWrittenType:
+            type_id: u32 = 0
+            module: sview = ""
+
+        # Whether VALUE is stored as a reference.
+        def chv_is_lent(value: Ast::Expr, carried: CHVCarriedViews&) -> bool:
+            can Abort.Panic:
+                carried.lent.contains(chv_result_key(Ast::expr_pos(value)))
+
+        # What holds SETS and a reference to the place PLACE as well, as chv_place_of gives it.
+        def chv_referring_to(place: u64, sets: CHVCarriedSets) -> CHVCarriedSets:
+            CHVCarriedSets{views: sets.views, viewed: sets.viewed | place, storage: sets.storage, referred: sets.referred | place}
+
+        # The parameters that VALUE is, or is a part of, and the function's own storage where it is a
+        # copy that the function made. An element of a list lies with the list's elements, and what a
+        # reference leads to lies elsewhere, so neither counts.
+        def chv_place_of(value: Ast::Expr, carried: CHVCarriedViews&, table: SymbolTable&) -> u64:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Ident(name, _):
+                        chv_place_of_name(chv_carried_row(name, carried), carried)
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _):
+                        chv_place_of(inner, carried, table)
+                    # A part that is a reference itself is stored as it is, wherever it was read from,
+                    # and one whose type is not known may be a reference.
+                    Expr.Field(_, _, _) | Expr.Index(_, _, _) if not chv_is_plain(chv_carried_type(value, carried, table)):
+                        0
+                    Expr.Field(object, _, _):
+                        chv_place_of(object, carried, table)
+                    Expr.Index(object, _, _):
+                        held: u32 = chv_carried_type(object, carried, table).type_id
+                        is_fixed: bool = interned_kind(held, table) == SemTypeKind.Container and interned_name(held, table) == "array"
+                        chv_place_of(object, carried, table) if is_fixed else 0
+                    Expr.If(_, first, second, _) | Expr.Binary(first, TokenKind.Else, second, _):
+                        chv_place_of(first, carried, table) | chv_place_of(second, carried, table)
+                    _:
+                        0
+
+        # Whether a value of the type PLACED surely is one itself, and not a reference to one.
+        def chv_is_plain(placed: CHVPlacedType) -> bool:
+            not placed.refers and (placed.type_id != 0 or placed.owns_elements)
+
+        # As above for the binding in row ROW. One that refers to another stands for that one.
+        def chv_place_of_name(row: usize, carried: CHVCarriedViews&) -> u64:
+            can Abort.Panic:
+                return 0 if row >= carried.names.count
+                return chv_fresh_storage(carried) if carried.names[row].is_framed
+                return 1.u64() << row.u64() if row < carried.parameters
+                chv_place_of_name(carried.names[row].place, carried) if carried.names[row].place < row else 0
+
+        # Notes the parts of VALUE that a place of the type PLACE holds as references.
+        def chv_note_lent(value: Ast::Expr, place: CHVWrittenType, carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                if chv_is_reference(place.type_id, table) and not chv_is_lent(value, carried):
+                    carried.lent <- carried.lent.put(chv_result_key(Ast::expr_pos(value)), true)
+                    carried.grew <- true
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Block(_, inner, _, _):
+                        chv_note_lent(inner, place, carried, table)
+                    Expr.If(_, first, second, _) | Expr.Binary(first, TokenKind.Else, second, _):
+                        chv_note_lent(first, place, carried, table)
+                        chv_note_lent(second, place, carried, table)
+                    Expr.Array(parts, _) | Expr.SetLit(parts, _):
+                        for part in parts |carried|:
+                            chv_note_lent(part, chv_part_type(place, 0, table), carried, table)
+                    Expr.Tuple(parts, _):
+                        for position, part in parts.enumerate() |carried|:
+                            chv_note_lent(part, chv_part_type(place, position, table), carried, table)
+                    Expr.DictLit(entries, _):
+                        for entry in entries |carried|:
+                            chv_note_lent(entry.key, chv_part_type(place, 0, table), carried, table)
+                            chv_note_lent(entry.value, chv_part_type(place, 1, table), carried, table)
+                    Expr.Comprehension(_, _, _, body, _, _):
+                        chv_note_lent(body, chv_part_type(place, 0, table), carried, table)
+                    Expr.Match(_, arms, _):
+                        chv_note_lent_by_arms(arms, place, carried, table)
+                    Expr.Catch(inner, arms, _):
+                        chv_note_lent(inner, place, carried, table)
+                        chv_note_lent_by_arms(arms, place, carried, table)
+                    Expr.GetElse(inner, recovery, _):
+                        chv_note_lent(inner, place, carried, table)
+                        chv_note_lent_last(recovery, place, carried, table)
+                    Expr.Construct(type_expression, fields, _):
+                        chv_note_lent_fields(ident_name_of(type_expression), carried.module, fields, carried, table)
+                    Expr.RecordUpdate(base, fields, _):
+                        updated: CHVPlacedType = chv_carried_type(base, carried, table)
+                        chv_note_lent_fields(interned_name(updated.type_id, table), updated.module, fields, carried, table)
+                    Expr.Call(callee, arguments, labels, _):
+                        chv_note_lent_arguments(callee, arguments, labels, carried, table)
+                    _:
+                        pass
+
+        def chv_note_lent_by_arms(arms: darray[Ast::MatchArm], place: CHVWrittenType, carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for arm in arms |carried|:
+                    chv_note_lent_last(arm.body, place, carried, table)
+
+        def chv_note_lent_last(statements: darray[Ast::Stmt], place: CHVWrittenType, carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                if statements.count > 0 and statements[statements.count - 1] is Stmt.Expr(value, _):
+                    chv_note_lent(value, place, carried, table)
+
+        # As above for the FIELDS of a struct OWNER, named in MODULE.
+        def chv_note_lent_fields(owner: sview, module: sview, fields: darray[Ast::FieldInit], carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for field in fields |carried|:
+                    chv_note_lent(field.value, chv_field_place(owner, module, field.name, table), carried, table)
+
+        # As above for what a call of CALLEE is given: the parameters of the only function that it can
+        # run, the fields of a struct or the payload of a variant.
+        def chv_note_lent_arguments(callee: Ast::Expr, arguments: darray[Ast::Expr], labels: darray[sview], carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                function: u32 = chv_function_called(callee, carried, table)
+                receivers: usize = 1 if callee is Expr.Field(_, _, _) else 0
+                for position, argument in arguments.enumerate() |carried|:
+                    label: sview = labels[position] if position < labels.count else ""
+                    place: CHVWrittenType = chv_parameter_place(function, position + receivers, label, table) if function != SYMBOL_INDEX_ROW_NONE else chv_payload_place(callee, position, label, carried.module, table)
+                    chv_note_lent(argument, place, carried, table)
+
+        # The type of a parameter without its own reference: the call only lends what it is given.
+        def chv_parameter_place(function: u32, position: usize, label: sview, table: SymbolTable&) -> CHVWrittenType:
+            can Abort.Panic:
+                parameter: u32 = called_parameter(function, position, label, table).row
+                return CHVWrittenType{} if parameter == SYMBOL_INDEX_ROW_NONE
+                CHVWrittenType{type_id: bam_strip_ref(table.function_param_type_id[parameter.usize()], table), module: table.symbols[function.usize()].module_owner}
+
+        # The type of what CALLEE, a struct or a variant of an enum, takes at POSITION or as LABEL.
+        def chv_payload_place(callee: Ast::Expr, position: usize, label: sview, module: sview, table: SymbolTable&) -> CHVWrittenType:
+            can Memory.Allocate, Abort.Panic:
+                match callee:
+                    Expr.Ident(name, _) if label != "":
+                        chv_field_place(name, module, label, table)
+                    Expr.Field(owner, variant, _) | Expr.Scope(owner, variant, _):
+                        owner_name: sview = annotation_head_name(owner)
+                        return CHVWrittenType{} if owner_name == ""
+                        CHVWrittenType{type_id: pag_enum_payload_type_id(owner_name, variant, position, table, label), module: module}
+                    _:
+                        CHVWrittenType{}
+
+        def chv_field_place(owner: sview, module: sview, field: sview, table: SymbolTable&) -> CHVWrittenType:
+            can Abort.Panic:
+                written: CHVPlacedType = chv_written_field_type(owner, module, field, table)
+                CHVWrittenType{type_id: written.type_id, module: written.module}
+
+        # The type of the part at POSITION of a value of the type WHOLE: that of each element for a
+        # list, of the keys and the values for a dictionary, and of its own for a tuple.
+        def chv_part_type(whole: CHVWrittenType, position: usize, table: SymbolTable&) -> CHVWrittenType:
+            can Abort.Panic:
+                stripped: u32 = bam_strip_ref(whole.type_id, table)
+                present: u32 = bam_strip_ref(interned_elem(stripped, 0, table), table) if interned_kind(stripped, table) == SemTypeKind.Optional else stripped
+                is_collection: bool = interned_kind(present, table) == SemTypeKind.Container and interned_name(present, table) in {"darray", "array", "view", "set", "dict"}
+                return CHVWrittenType{} if not is_collection and interned_kind(present, table) != SemTypeKind.Tuple
+                CHVWrittenType{type_id: interned_elem(present, position.u32(), table), module: whole.module}
+
+        # The type that TARGET is declared with.
+        def chv_target_place(target: Ast::Expr, carried: CHVCarriedViews&, table: SymbolTable&) -> CHVWrittenType:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Paren(inner, _):
+                        chv_target_place(inner, carried, table)
+                    Expr.Field(object, field, _):
+                        owner: CHVPlacedType = chv_present(chv_carried_type(object, carried, table), table)
+                        chv_field_place(interned_name(owner.type_id, table), owner.module, field, table)
+                    Expr.Index(object, _, _):
+                        indexed: CHVWrittenType = chv_placed_place(chv_carried_type(object, carried, table))
+                        chv_part_type(indexed, 1 if interned_name(indexed.type_id, table) == "dict" else 0, table)
+                    _:
+                        chv_placed_place(chv_carried_type(target, carried, table))
+
+        def chv_placed_place(placed: CHVPlacedType) -> CHVWrittenType:
+            CHVWrittenType{type_id: placed.type_id, module: placed.module}
+
+        # The type of the argument at POSITION among COUNT that METHOD adds to COLLECTION.
+        def chv_added_place(collection: CHVPlacedType, method: sview, position: usize, count: usize, table: SymbolTable&) -> CHVWrittenType:
+            can Abort.Panic:
+                place: CHVWrittenType = chv_placed_place(collection)
+                return place if method in {"extend", "append_many"}
+                return chv_part_type(place, position, table) if interned_name(collection.type_id, table) == "dict"
+                # `insert` and `update_at` take the place in the list first.
+                chv_part_type(place, 0, table) if position + 1 == count else CHVWrittenType{}
