@@ -1,0 +1,201 @@
+"""
+What each name of a function may hold while its statements are followed (followed_views.elisa).
+In
+
+    def keep(report: mutable Report&, lines: darray[dstr]&, name: sview) -> void:
+        line = lines[0]
+        report.first <- line.as_sview()
+        report.name <- name
+
+`name` is a view that the caller gave. `line` lies in the storage of `lines`, so a view of `line`
+is a view of that storage. A caller has to know both: what it gives as `name` must not be a view
+of its own storage, and what it gives as `lines` must not be its own storage.
+
+A name means the last binding of it that reaches so far. The bindings of a block end with it.
+"""
+extend Semantic:
+    private:
+        # The positions that stand for what a function returns and for the module's globals. A set
+        # holds fewer parameters than either.
+        const CHV_RETURNED: usize = 63
+        const CHV_GLOBALS: usize = 62
+
+        # The member of a set that stands for storage which ends with the function followed.
+        const CHV_OWN_STORAGE: u64 = 9223372036854775808
+
+        # Three sets of parameters, with bit N for parameter N: those whose own views a value may
+        # hold, those of whose storage it may hold a view, and those in whose storage it lies.
+        struct CHVCarriedSets:
+            views: u64 = 0
+            viewed: u64 = 0
+            storage: u64 = 0
+
+        struct CHVCarriedName:
+            name: sview
+            placed_type: CHVPlacedType
+            sets: mutable CHVCarriedSets
+            # The row of the name whose place this one refers to: its own, or the one of `r` for
+            # `inner = &r.inner`.
+            place: mutable usize
+            # Whether the caller finds what is stored in it: a parameter that is a reference, a global,
+            # or a local that may refer to what outlasts the function.
+            is_kept: mutable bool = false
+            # The function that a local is made from and always holds: `keep` for `store = keep`.
+            function: mutable Ast::Expr = Ast::Expr.Absent
+
+        # How a view of the function's own storage gets where the caller finds it.
+        const enum CHVEscapeForm of u8:
+            Assigned
+            # A call is given the view and stores it.
+            GivenToCall
+            # A call is lent the storage and stores a view that it makes of it.
+            LentToCall
+            # A call stores it in a global.
+            KeptInGlobal
+
+        struct CHVEscape:
+            position: Ast::Pos
+            form: CHVEscapeForm = CHVEscapeForm.Assigned
+            # The argument, counted from one, through which a call stores it.
+            argument: u32 = 0
+
+        # A global that may hold a view.
+        struct CHVKeptGlobal:
+            name: sview
+            placed_type: CHVPlacedType
+
+        struct CHVCarriedViews:
+            # The module that declares the function followed.
+            module: sview @source
+            # Every binding: the parameters, the globals, then the locals in the order of the source.
+            names: mutable darray[CHVCarriedName] = []
+            parameters: usize = 0
+            # How many of the bindings are parameters or globals.
+            outer: mutable usize = 0
+            # What calls store in globals.
+            stored_globally: mutable CHVCarriedSets = CHVCarriedSets{}
+            # The bindings that reach the statement followed, and how many this walk has made.
+            reaching: mutable darray[usize] = []
+            bound: mutable usize = 0
+            # How many `region` and `in` blocks surround the statement. What is made in one lies in
+            # the storage of that region.
+            region_blocks: mutable usize = 0
+            # What blocks, arms and comprehensions give, by chv_result_key.
+            results: mutable dict[u64, CHVCarriedSets] = {}
+            # The parameters whose views each part of a returned tuple may hold, and those that any
+            # part of what is returned otherwise may hold (call_results.elisa).
+            returned_parts: mutable darray[CHVCarriedSets] = []
+            returns_reference: bool = false
+            returned_in_any_part: mutable CHVCarriedSets = CHVCarriedSets{}
+            escapes: mutable darray[CHVEscape] = []
+            # The names of the functions called, hashed.
+            called: mutable darray[u64] = []
+            # Whether the last walk added anything.
+            grew: mutable bool = false
+
+        def chv_joined(left: CHVCarriedSets, right: CHVCarriedSets) -> CHVCarriedSets:
+            CHVCarriedSets{views: left.views | right.views, viewed: left.viewed | right.viewed, storage: left.storage | right.storage}
+
+        def chv_same_sets(left: CHVCarriedSets, right: CHVCarriedSets) -> bool:
+            left.views == right.views and left.viewed == right.viewed and left.storage == right.storage
+
+        def chv_holds_no_view(sets: CHVCarriedSets) -> bool:
+            sets.views == 0 and sets.viewed == 0
+
+        # What a new value holds that lies in STORAGE and is made of what holds SETS.
+        def chv_lying_in(storage: u64, sets: CHVCarriedSets) -> CHVCarriedSets:
+            CHVCarriedSets{views: sets.views, viewed: sets.viewed, storage: storage}
+
+        # A view of what holds SETS, which may hold views itself.
+        def chv_view_of(sets: CHVCarriedSets) -> CHVCarriedSets:
+            CHVCarriedSets{views: sets.views, viewed: sets.viewed | sets.storage}
+
+        # Where a value made here lies.
+        def chv_fresh_storage(carried: CHVCarriedViews&) -> u64:
+            CHV_OWN_STORAGE if carried.region_blocks == 0 else 0
+
+        # The row of the binding that NAME means, or the number of rows.
+        def chv_carried_row(name: sview, carried: CHVCarriedViews&) -> usize:
+            can Abort.Panic:
+                return carried.names.count if name == "" or name == "_"
+                while position > 0 |position: usize = carried.reaching.count|:
+                    position <- position - 1
+                    return carried.reaching[position] if carried.names[carried.reaching[position]].name == name
+                carried.names.count
+
+        # Binds NAME, which holds SETS, and gives its row. A walk makes the same bindings in the same
+        # order each time, so what a binding held after the last walk is still in its row.
+        def chv_bind(name: sview, sets: CHVCarriedSets, placed_type: CHVPlacedType, carried: mutable CHVCarriedViews&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                row: usize = carried.bound
+                carried.bound <- row + 1
+                carried.reaching.push(row)
+                if row == carried.names.count:
+                    carried.names.push(CHVCarriedName{name: name, placed_type: placed_type, sets: sets, place: row})
+                    carried.grew <- true
+                else:
+                    chv_carry_at(row, sets, carried)
+                row
+
+        # Adds SETS to what the binding at ROW may hold.
+        def chv_carry_at(row: usize, sets: CHVCarriedSets, carried: mutable CHVCarriedViews&) -> void:
+            can Abort.Panic:
+                before: CHVCarriedSets = carried.names[row].sets
+                after: CHVCarriedSets = chv_joined(before, sets)
+                return if chv_same_sets(before, after)
+                carried.names[row].sets <- after
+                carried.grew <- true
+
+        # What the binding at ROW may hold, with what is stored in the place it refers to.
+        def chv_held_at(row: usize, carried: CHVCarriedViews&) -> CHVCarriedSets:
+            can Abort.Panic:
+                chv_joined(carried.names[row].sets, carried.names[carried.names[row].place].sets)
+
+        # What the place TARGET is a part of: `rows` for `&rows[0].values`, and the call for
+        # `place_at(address).values`. A cast of an address starts a place of its own, except of the
+        # address of a place that is written there.
+        def chv_place_start(target: Ast::Expr) -> Ast::Expr:
+            match target:
+                Expr.Index(Expr.Field(address, "cast", _), _, _): chv_place_start(address) if chv_is_address_of(address) else target
+                Expr.Unary(_, inner, _) | Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Field(inner, _, _) | Expr.Index(inner, _, _) | Expr.IndexN(inner, _, _) | Expr.Slice(inner, _, _, _): chv_place_start(inner)
+                _: target
+
+        def chv_is_address_of(value: Ast::Expr) -> bool:
+            match value:
+                Expr.Paren(inner, _): chv_is_address_of(inner)
+                Expr.Unary(operator, _, _): operator == TokenKind.Ampersand
+                _: false
+
+        # The row of the name that TARGET is a part of, or the number of rows.
+        def chv_starting_row(target: Ast::Expr, carried: CHVCarriedViews&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                chv_carried_row(ident_name_of(chv_place_start(target)), carried)
+
+        # The row of the name whose place TARGET is a part of, or the number of rows.
+        def chv_carrying_place(target: Ast::Expr, carried: CHVCarriedViews&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                row: usize = chv_starting_row(target, carried)
+                carried.names[row].place if row < carried.names.count else row
+
+        # Ends the bindings made since the first COUNT of those that reach here.
+        def chv_end_bindings(count: usize, carried: mutable CHVCarriedViews&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                carried.reaching.truncate(count)
+
+        # The row in CHVCarriedViews.results for the block, the arm or the comprehension at POSITION.
+        def chv_result_key(position: Ast::Pos) -> u64:
+            position.offset.u64() * 4294967296 + position.end_offset.u64()
+
+        def chv_note_result(position: Ast::Pos, sets: CHVCarriedSets, carried: mutable CHVCarriedViews&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                before: CHVCarriedSets = chv_noted_result(position, carried)
+                after: CHVCarriedSets = chv_joined(before, sets)
+                return if chv_same_sets(before, after)
+                carried.results <- carried.results.put(chv_result_key(position), after)
+                carried.grew <- true
+
+        def chv_noted_result(position: Ast::Pos, carried: CHVCarriedViews&) -> CHVCarriedSets:
+            can Abort.Panic:
+                if carried.results.get(chv_result_key(position)) is noted:
+                    return noted
+                CHVCarriedSets{}

@@ -1,0 +1,94 @@
+"""
+Refuses what leaves a view of a function's own storage where its caller finds it, in whatever form
+the value is written and by whichever function it is stored:
+
+    def keep(kept: mutable Kept&, list: darray[i64]&) -> void:
+        kept.values <- list[:]
+    def fill(kept: mutable Kept&) -> void:
+        made: darray[i64] = [5, 6]
+        kept <- Kept{values: made[:]}      # `made` ends with `fill`
+        keep(kept, made)                   # so does the list that `keep` views
+
+The views are found by following each function's statements (followed_views.elisa).
+"""
+extend Semantic:
+    private:
+        # Notes that SETS are stored at ESCAPE through the name at ROW, where the caller finds a view of
+        # the function's own storage among them.
+        def chv_note_escape(row: usize, sets: CHVCarriedSets, escape: CHVEscape, carried: mutable CHVCarriedViews&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                chv_add_escape(sets, escape, carried) if carried.names[row].is_kept or carried.names[carried.names[row].place].is_kept
+
+        def chv_add_escape(sets: CHVCarriedSets, escape: CHVEscape, carried: mutable CHVCarriedViews&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if sets.viewed & CHV_OWN_STORAGE == 0
+                return if any known in carried.escapes where known.position.offset == escape.position.offset and known.argument == escape.argument
+                carried.escapes.push(escape)
+
+        # What the functions of CARRIERS leave with their callers. The calls of a lowered template have
+        # no target yet, so each of its clones is judged instead.
+        def chv_escapes_of(carriers: darray[CHVCarrier]&, summary: StoreThroughSummary&) -> darray[CHVEscape]:
+            can Memory.Allocate, Abort.Panic:
+                for carrier in carriers |escapes: darray[CHVEscape] = []| -> escapes:
+                    is_template: bool = summary.views.templates.count > 0 and ae_effect_template_declared(summary.views.templates, carrier.name, carrier.position.line, carrier.position.offset)
+                    escapes.extend(carrier.escapes) if not is_template
+
+        # The refusal of ESCAPE, in Stage0's words for its form.
+        def chv_escape_refusal(escape: CHVEscape) -> Diagnostic:
+            at: Ast::Pos = escape.position
+            match escape.form:
+                CHVEscapeForm.Assigned: Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: at, line: at.line, expected: "", actual: "", detail: CHV_DIRECT_STORE}
+                CHVEscapeForm.GivenToCall: Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: at, line: at.line, expected: "", actual: "", state_code: escape.argument}
+                CHVEscapeForm.LentToCall: Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: "", pos: at, line: at.line, expected: "", actual: "<inferred>", expected_count: escape.argument, state_code: 3}
+                CHVEscapeForm.KeptInGlobal: Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: "", pos: at, line: at.line, expected: "", actual: "<inferred>", state_code: 5}
+
+        # Refuses ESCAPES, except where a check of single forms already refuses something stored in
+        # the same line.
+        def chv_refuse_escapes(escapes: darray[CHVEscape]&, diagnostics: mutable darray[Diagnostic]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for escape in escapes |diagnostics|:
+                    is_refused: bool = any known in diagnostics where known.line == escape.position.line
+                    diagnostics.push(chv_escape_refusal(escape)) if not is_refused
+
+        # Adds the globals of DECLARATIONS, declared in MODULE, that may be given another value and may
+        # hold a view.
+        def chv_collect_kept_globals(declarations: darray[Ast::Decl], module: sview, holders: CHVHolders&, globals: mutable darray[CHVKeptGlobal]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for declaration in declarations |globals, table|:
+                    match declaration:
+                        Decl.Const(name, type_expression, _, is_mutable, _) if is_mutable and chv_type_holds_view(type_expression, module, holders.referring, table):
+                            globals.push(CHVKeptGlobal{name: name, placed_type: CHVPlacedType{type_id: bam_strip_ref(annotation_type_id(type_expression, table), table), module: module}})
+                        Decl.Module(inner, body, _):
+                            chv_collect_kept_globals(body, inner, holders, globals, table)
+                        Decl.Scoped(body, _):
+                            chv_collect_kept_globals(body, module, holders, globals, table)
+                        _:
+                            pass
+
+        def chv_declares_kept_global(declarations: darray[Ast::Decl], holders: CHVHolders&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                globals: mutable darray[CHVKeptGlobal] = []
+                chv_collect_kept_globals(declarations, "", holders, globals, table)
+                globals.count > 0
+
+        # Whether a function of MODULE means a global of the module OUTER by its bare name.
+        def chv_sees_globals_of(module: sview, outer: sview) -> bool:
+            can Abort.Panic:
+                for place in 0..<module_places_to_look(module) |enclosing: sview = module, sees: bool = false| -> sees:
+                    sees <- sees or enclosing == outer
+                    enclosing <- enclosing_module_of(enclosing)
+
+        def chv_placed_local_key(name: sview, line: u32) -> u64:
+            can Abort.Panic:
+                name_hash(name) ^ ((line.u64() + 1) * 11400714819323198485)
+
+        # Whether the local NAME declared in LINE is placed in a region by name, as
+        # `made: darray[i64] @r` is.
+        def chv_is_placed_local(name: sview, line: u32, summary: StoreThroughSummary&) -> bool:
+            can Abort.Panic:
+                summary.views.placed_locals.contains(chv_placed_local_key(name, line))
+
+        def chv_placed_locals(annotations: darray[Ast::LocalRegionAnnotation]&) -> dict[u64, bool]:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for annotation in annotations |placed: dict[u64, bool] = {}| -> placed:
+                    placed <- placed.put(chv_placed_local_key(annotation.name, annotation.line), true) if annotation.region != ""
