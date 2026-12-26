@@ -14,6 +14,11 @@
 # arm ran for every value, and to call `f` again for each struct pattern after the first.
 # outcomes_of_function_values: Stage1 used to refuse `catch` and `try ... else` on a call through a
 # function value.
+#
+# fallible_call_beside_module: Stage1 used to miss that `Cells::woken` is fallible where the caller
+# stands in another module inside the same one, and to read the status of the call as its value.
+#
+# try_fills_optional_place: Stage1 used to refuse `place <- try f()` where the place is optional.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -31,7 +36,8 @@ fail() { echo "try in expressions smoke FAIL: $1" >&2; exit 1; }
 [[ -x "$ELISACORE_BIN" ]] || fail "stage0 unavailable at $ELISACORE_BIN"
 [[ -x "$CLANG" && -f "$RUNTIME" ]] || fail "no clang or no runtime object to link with"
 
-for program in get_of_try try_arguments match_of_try outcomes_of_function_values; do
+for program in get_of_try try_arguments match_of_try outcomes_of_function_values \
+    fallible_call_beside_module try_fills_optional_place; do
     for level in -O0 -O2; do
         for compiler in "$ELISACORE_BIN" "$ROOT/scripts/elisac_stage1.sh"; do
             "$compiler" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/$program.elisa" > "$WORK/log" 2>&1 ||
@@ -44,4 +50,4 @@ for program in get_of_try try_arguments match_of_try outcomes_of_function_values
         done
     done
 done
-echo "try in expressions smoke OK: get_of_try, try_arguments and outcomes_of_function_values at -O0 and -O2"
+echo "try in expressions smoke OK: every program returns 0 at -O0 and -O2"
