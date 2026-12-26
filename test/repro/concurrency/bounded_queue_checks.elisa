@@ -1,0 +1,142 @@
+"""
+Bounded queues between threads. The program exits with nought, or with the number of the first check that does not hold.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:bounded_queues.elisa"
+
+struct Parcel:
+    number: u64
+    checksum: u64
+
+const Senders: u64 = 3
+const Parcels: u64 = 20000
+# Less than the largest parcels of all senders together, so that the ring of bytes often is what is full.
+const RoomBytes: usize = 700
+
+def length_of(number: u64) -> usize:
+    (number * 37 % 301).usize()
+
+def content(number: u64, place: usize) -> u8:
+    ((number * 131 + place.u64() * 7) % 251).u8()
+
+def made(count: usize, bytes: usize) -> BoundedQueues::BoundedQueue[Parcel] can[Memory{Allocate,Release}, Abort.Panic]:
+    get BoundedQueues::opened[Parcel](count, bytes) else panic("no memory for a queue")
+
+def parcel(number: u64) -> Parcel:
+    Parcel{number: number, checksum: number * 3}
+
+# Whether the queue gives the parcel of this number with these bytes next.
+def gives(queue: BoundedQueues::BoundedQueue[Parcel], number: u64, content: sview) -> bool can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Time.Read, Abort.Panic]:
+    bytes: mutable darray[u8] = [9, 9]
+    taken: Parcel = get BoundedQueues::take_within(queue, &bytes, 1000000) else return false
+    taken.number == number and taken.checksum == number * 3 and bytes[:].sview() == content
+
+def gives_nothing(queue: BoundedQueues::BoundedQueue[Parcel], microseconds: u64) -> bool can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Time.Read, Abort.Panic]:
+    bytes: mutable darray[u8] = [9]
+    BoundedQueues::take_within(queue, &bytes, microseconds) == null and bytes.count == 1
+
+# What one thread sees of a queue: its order, its limits and its refusals.
+def on_one_thread() -> i32 can[Memory{Allocate,Release}, Sync{Lock,Unlock,Wait,Notify}, Time.Read, Abort.Panic]:
+    queue: BoundedQueues::BoundedQueue[Parcel] = made(2, 8)
+    defer block:
+        BoundedQueues::released(queue)
+    return 1 if not gives_nothing(queue, 0)
+    return 2 if BoundedQueues::offer(queue, parcel(1), "abcdefghi"[:]) != Offered.TooLong
+    return 3 if BoundedQueues::offer(queue, parcel(1), "abcde"[:]) != Offered.Taken
+    return 4 if BoundedQueues::offer(queue, parcel(2), "abcd"[:]) != Offered.Full
+    return 5 if BoundedQueues::offer(queue, parcel(2), "fgh"[:]) != Offered.Taken
+    return 6 if BoundedQueues::offer(queue, parcel(3)) != Offered.Full or BoundedQueues::waiting(queue) != 2
+    return 7 if not gives(queue, 1, "abcde")
+    # These bytes go past the end of the ring.
+    return 8 if BoundedQueues::offer(queue, parcel(3), "ijklm"[:]) != Offered.Taken
+    return 9 if not gives(queue, 2, "fgh")
+    BoundedQueues::close(queue)
+    return 10 if BoundedQueues::offer(queue, parcel(4)) != Offered.Closed
+    return 11 if not gives(queue, 3, "ijklm")
+    0 if gives_nothing(queue, 1000000) else 12
+
+# A wait ends when its time is over, not before and not much later.
+def limited_wait() -> i32 can[Memory{Allocate,Release}, Sync{Lock,Unlock,Wait,Notify}, Time.Read, Abort.Panic]:
+    queue: BoundedQueues::BoundedQueue[Parcel] = made(1, 0)
+    defer block:
+        BoundedQueues::released(queue)
+    waited: u64 =
+        began: u64 = monotonic_microseconds()
+        return 20 if not gives_nothing(queue, 30000)
+        monotonic_microseconds() - began
+    21 if waited < 30000 or waited > 5000000 else 0
+
+struct Sending:
+    queue: BoundedQueues::BoundedQueue[Parcel]
+    sender: u64
+
+# Sends its parcels in order, each again until there is room for it.
+def sending(work: Sending) -> void can[Sync{Lock,Unlock,Notify}, Memory.Allocate, Thread.Yield, Abort.Panic]:
+    for number in 0..<Parcels:
+        region scratch(4096):
+            name: u64 = number * Senders + work.sender
+            bytes: darray[u8] = [content(name, place) for place in 0..<length_of(name)]
+            trusted Unsafe.AssumeProgress:
+                while BoundedQueues::offer(work.queue, parcel(name), bytes[:]) == Offered.Full:
+                    yield_thread()
+
+# Whether the next parcel of its sender came, whole.
+def expected(taken: Parcel, bytes: view[u8], next: u64) -> bool:
+    taken.number / Senders == next and taken.checksum == taken.number * 3 and bytes.len == length_of(taken.number) and (all place, byte in bytes.enumerate() where byte == content(taken.number, place))
+
+# Everything the senders sent comes once and in each sender's order.
+def received(queue: BoundedQueues::BoundedQueue[Parcel]) -> i32 can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Time.Read, Abort.Panic]:
+    for count in 0..<Senders * Parcels |bytes: darray[u8] = [], next: u64[3] = []| -> 0:
+        sender: usize =
+            taken: Parcel = get (BoundedQueues::take(queue, &bytes) if count % 2 == 0 else BoundedQueues::take_within(queue, &bytes, 10000000)) else return 30
+            return 31 if not expected(taken, bytes[:], next[(taken.number % Senders).usize()])
+            (taken.number % Senders).usize()
+        next[sender] <- next[sender] + 1
+
+def between_threads() -> i32 can[Parallel, Memory{Allocate,Release}, Sync{Lock,Unlock,Wait,Notify}, Time.Read, Abort.Panic]:
+    queue: BoundedQueues::BoundedQueue[Parcel] = made(5, RoomBytes)
+    defer block:
+        BoundedQueues::released(queue)
+    status: mutable i32 = 0
+    nursery workers(3):
+        for sender in 0..<Senders:
+            submit sending(Sending{queue: queue, sender: sender})
+        status <- received(queue)
+    status if status != 0 or BoundedQueues::waiting(queue) == 0 else 32
+
+def closing(queue: BoundedQueues::BoundedQueue[Parcel]) -> void can[Sync{Lock,Unlock,Notify}, Thread.Sleep, Abort.Panic]:
+    sleep_usec(20000)
+    BoundedQueues::close(queue)
+
+# Closing wakes whoever waits, long before the limit of the wait.
+def closed_while_waiting(limited: bool) -> i32 can[Parallel, Memory{Allocate,Release}, Sync{Lock,Unlock,Wait,Notify}, Thread.Sleep, Time.Read, Abort.Panic]:
+    queue: BoundedQueues::BoundedQueue[Parcel] = made(1, 0)
+    defer block:
+        BoundedQueues::released(queue)
+    status: mutable i32 = 0
+    nursery workers(1):
+        submit closing(queue)
+        status <- woken(queue, limited)
+    status
+
+def woken(queue: BoundedQueues::BoundedQueue[Parcel], limited: bool) -> i32 can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Time.Read, Abort.Panic]:
+    began: u64 = monotonic_microseconds()
+    return 40 if not (gives_nothing(queue, 3000000000) if limited else ended(queue))
+    41 if monotonic_microseconds() - began > 60000000 else 0
+
+def ended(queue: BoundedQueues::BoundedQueue[Parcel]) -> bool can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Abort.Panic]:
+    bytes: mutable darray[u8] = []
+    BoundedQueues::take(queue, &bytes) == null
+
+def main() -> i32 can[Parallel, Memory{Allocate,Release}, Sync{Lock,Unlock,Wait,Notify}, Thread.Sleep, Time.Read, Abort.Panic]:
+    for check in 0..<5 |status: i32 = 0| -> status:
+        status <-
+            if check == 0:
+                on_one_thread()
+            elif check == 1:
+                limited_wait()
+            elif check == 2:
+                between_threads()
+            else:
+                closed_while_waiting(check == 3)
+        break if status != 0

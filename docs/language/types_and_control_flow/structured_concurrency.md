@@ -158,3 +158,33 @@ so it borrows nothing.
 A worker may return nothing when it is submitted for its effect, such as adding to
 an `AtomicCell`. Submit it in a nursery, a task group or a pool block, which joins
 it; there is no result to bind or await.
+
+## Queues between threads
+
+`BoundedQueues`, from `std:bounded_queues.elisa`, hands items from some threads to others without
+ever holding more than it was given room for. Whoever offers an item is told at once whether it was
+taken, so a slow receiver shows itself as `Full` and not as memory that fills up:
+
+```elisa
+include "std:elisacore_runtime_prelude.elisa"
+include "std:bounded_queues.elisa"
+
+struct Reading:
+    number: u64
+
+# Adds up the numbers and bytes of all readings until the queue is closed.
+def summing(readings: BoundedQueues::BoundedQueue[Reading]) -> u64 can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Abort.Panic]:
+    while BoundedQueues::take(readings, &bytes) is reading |bytes: darray[u8] = [], sum: u64 = 0| -> sum:
+        sum <- (total + byte.u64() for byte in bytes with total: u64 = sum + reading.number)
+```
+
+- `opened(items, bytes)` makes a queue for so many items with so many bytes in all. An item is a
+  value of a fixed size that owns no memory and refers to none, and the bytes offered with it are
+  copied in and out. The queue is a handle that may be submitted to a worker.
+- `offer(queue, item, bytes)` answers `Taken`, `Full`, `Closed`, or `TooLong` for bytes that no
+  empty queue has room for. It waits for the lock alone.
+- `take(queue, bytes)` waits for the oldest item and gives null once the queue is closed and empty.
+  `take_within(queue, bytes, microseconds)` also gives null when the time is over, which setting the
+  wall clock does not change; with 0 it only looks.
+- `close(queue)` wakes everyone who waits. `released(queue)` gives the memory back, after the last
+  thread that had a copy is done, which the end of a nursery shows.
