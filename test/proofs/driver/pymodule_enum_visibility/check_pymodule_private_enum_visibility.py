@@ -251,7 +251,7 @@ if '"default": "97"' not in error_smoke or "root_fallback(value: int = 97)" not 
 error_visibility_source = ERROR_VISIBILITY.read_text(encoding="utf-8")
 import_type_candidate = compact_function(error_visibility_source, "esh_import_type_candidate")
 if not all(marker in import_type_candidate for marker in (
-    "esh_error_set_decl_is_private(annotations,declaration)",
+    "esh_error_set_decl_is_private(table,annotations,declaration)",
     "notcatch_module_is_ancestor(declaration.module,function_module)",
 )):
     raise SystemExit("Core must skip a private imported ErrorSet outside its owning module")

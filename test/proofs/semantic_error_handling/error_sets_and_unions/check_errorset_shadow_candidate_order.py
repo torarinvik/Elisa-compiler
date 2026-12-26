@@ -32,10 +32,10 @@ def function_source(name: str, path: Path = ESH) -> str:
 
 fallback = function_source("esh_alias_index_targets_error_set")
 ordered_candidates = (
-    "if esh_root_error_set_is_visible(annotations, target_name)",
+    "if esh_root_error_set_is_visible(annotations, target_name, table)",
     "elif not esh_local_nominal_type_shadows_family(annotations, target_name, declaration.module_owner, table, visited)",
     "if esh_local_alias_names_error_set(annotations, target_name, declaration.module_owner, table, visited)",
-    "elif esh_local_error_set_is_visible(annotations, target_name, declaration.module_owner)",
+    "elif esh_local_error_set_is_visible(annotations, target_name, declaration.module_owner, table)",
     "esh_imported_name_candidate(annotations, target_name, declaration.module_owner, table)",
 )
 positions = [fallback.find(candidate) for candidate in ordered_candidates]

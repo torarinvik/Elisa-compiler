@@ -212,7 +212,7 @@ if not all(fragment in concrete_expression for fragment in (
         'Expr.Ident(name, line):',
         'ewr_callable_concrete_family(file, name, "", false, 0.usize(), [], []',
         'Expr.Call(callee, arguments, argument_names, call_line):',
-        'ewr_call_has_argument_forward(annotations, call_line.line, call_line.offset)',
+        'ewr_call_has_argument_forward(table, annotations, call_line.line, call_line.offset)',
         'ewr_callable_concrete_family(file, callable.name, callable.qualifier, true, arguments.count')):
     raise SystemExit("EWR must distinguish function-value name lookup from a direct call before applying arity-ranked privacy barriers")
 
@@ -263,11 +263,7 @@ if "if slot == 0.usize():" not in argument_match or "if slot > 0.usize():" in ar
     raise SystemExit("EWR overload ranking must use only argument zero; later type diagnostics cannot replace Core's selected return family")
 
 forward_marker = function_source(EWR, "ewr_call_has_argument_forward")
-if not all(fragment in forward_marker for fragment in (
-        'row.owner == "__arg_forward"',
-        'row.name == "__arg_forward"',
-        "row.line == call_line",
-        "row.offset == call_offset")):
+if 'has_annotation_at(table, annotations, call_line, call_offset, "__arg_forward", "__arg_forward")' not in forward_marker:
     raise SystemExit("EWR must bind argument forwarding to the exact call before applying Core's named/forwarded argument rules")
 function_resolution = function_source(EWR, "ewr_function_call_arguments_resolvable")
 if not all(fragment in function_resolution for fragment in (

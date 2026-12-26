@@ -23,8 +23,8 @@ def function_source(path: Path, name: str) -> str:
 module_lookup = function_source(SOURCE, "aev_function_module_for_family")
 if not all(fragment in module_lookup for fragment in (
         'declaration.owner != "__fn_module"',
-        "declaration.line != family.line",
-        "declaration.offset == family.offset",
+        "first_annotation_at(table, annotations, family.line, family.offset)",
+        "next_annotation_at(table, annotations, family.line, family.offset, row)",
         "declaration.identity_id == family.identity_id",
         "declaration.occurrence_offset == family.occurrence_offset")):
     raise SystemExit("ambiguous ErrorSet lookup must bind module provenance to the exact family occurrence")
