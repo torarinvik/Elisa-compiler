@@ -4,7 +4,9 @@
 # whatever form a whole value is stored through a reference, and where the function lends a list of
 # its own to a call that keeps a view of it: itself, through another function, a generic one or a
 # function value. A global and what an address refers to outlast the function as well. What lies in
-# the caller's storage, is moved or is copied may be stored; that program runs.
+# the caller's storage, is moved or is copied may be stored; that program runs. A store behind a
+# reference that a local struct, tuple, optional value, variant or list holds lands where the
+# reference leads.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/kept_storage_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -18,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for fixture in accept_kept_storage accept_bound_names; do
+for fixture in accept_kept_storage accept_bound_names accept_behind_references; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/accepted.o" "$FIXTURES/$fixture.elisa" > "$work/out.txt" 2>&1; then
       fail "$fixture $level: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
@@ -56,6 +58,9 @@ expect_refusals reject_lent_storage "$(refusals "$lent" \
 expect_refusals reject_in_globals "$(refusals "$stored" 23:29-30 24:18-22; refusals "$lent" 25:22-26; refusals "$kept" 26:17-18 27:23-27)"
 expect_refusals reject_at_addresses "$(refusals "$stored" 12:16-20 14:25-26 15:37-38 23:25-26)"
 expect_refusals reject_bound_names "$(refusals "$stored" 28:28-33 37:33-34)"
+expect_refusals reject_behind_references "$(refusals "$lent" \
+  141:27-31 142:35-39 143:26-30 144:29-33 145:35-39 146:28-32 147:26-30 148:35-39 149:27-31 150:27-31 151:39-43 \
+  152:27-31 153:30-34 154:27-31 155:31-35 156:36-40 157:25-29 158:25-29 159:27-31 160:26-30 161:29-33; refusals "$stored" 167:31-32 174:26-27)"
 
 [ "$failures" -eq 0 ] || { echo "kept storage smoke: $failures failure(s)" >&2; exit 1; }
-echo "kept storage smoke OK: 48 stores and loans that leave a view of a function's own storage are refused; stored, moved and copied values of the caller run"
+echo "kept storage smoke OK: 71 stores and loans that leave a view of a function's own storage are refused; stored, moved and copied values of the caller run"

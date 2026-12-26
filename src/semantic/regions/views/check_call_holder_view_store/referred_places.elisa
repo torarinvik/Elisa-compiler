@@ -1,0 +1,330 @@
+"""
+Where the references that a value holds lead. In
+
+    link = Link{table: table}
+    link.table.numbers <- given[:]
+
+the store lands in what `table` refers to and not in `link`. So each binding notes the places that
+its references lead to, by the field that holds them. What a parameter's own references lead to is
+a place behind that parameter:
+
+    def put(link: Link, given: darray[i64]&) -> void:
+        link.table.numbers <- given[:]
+
+stores behind `link`, and a caller of `put` finds the place where its own `link` leads.
+"""
+extend Semantic:
+    private:
+        # The position that stands for what the references of the first parameter lead to. Those of
+        # the others follow it.
+        const CHV_BEHIND: usize = 4096
+
+        # The field of a CHVReference for the value itself, as that of `place = &rows[0]` is.
+        const CHV_ITSELF: sview = "&"
+
+        # A reference that HOLDER holds in FIELD, or in any part where that is "", to the binding in
+        # row PLACE or a part of it. A holder is the row of a binding, or the chv_result_key of a
+        # block.
+        struct CHVReference:
+            holder: u64
+            field: sview @source
+            place: usize
+
+        # The binding in row ROW stands for what the references of PARAMETER lead to.
+        struct CHVBehind:
+            parameter: usize
+            row: usize
+
+        def chv_add_reference(reference: CHVReference, carried: mutable CHVCarriedViews&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if any known in carried.references where known.holder == reference.holder and known.place == reference.place and known.field == reference.field
+                carried.references.push(reference)
+                carried.grew <- true
+
+        # The places that the references of HOLDER in FIELD lead to, or in any field where that is "".
+        def chv_led_from(holder: u64, field: sview, carried: CHVCarriedViews&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                [known.place for known in carried.references if known.holder == holder and (known.field == field or (field != CHV_ITSELF and known.field != CHV_ITSELF and (field == "" or known.field == "")))]
+
+        # The places that the references which OBJECT holds in FIELD lead to, or in any field where
+        # that is "".
+        def chv_led_by(object: Ast::Expr, field: sview, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                [held.place for held in chv_references_in(object, carried, summary, table) if field == "" or held.field == field or held.field == ""]
+
+        # Every place that following references from PLACES reaches, with PLACES themselves.
+        def chv_reached_from(places: darray[usize], carried: CHVCarriedViews&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                while position < reached.count |position: usize = 0, reached: darray[usize] = places| -> reached:
+                    for place in chv_led_from(reached[position].u64(), "", carried) |reached|:
+                        is_known: bool = any known in reached where known == place
+                        reached.push(place) if not is_known
+                    position <- position + 1
+
+        # The values that VALUE may give where it is a choice, and as holders the blocks whose last
+        # value it may give.
+        def chv_choices(value: Ast::Expr) -> (values: darray[Ast::Expr], blocks: darray[u64]):
+            can Memory.Allocate, Abort.Panic:
+                values: mutable darray[Ast::Expr] = []
+                blocks: mutable darray[u64] = []
+                match value:
+                    Expr.If(_, first, second, _) | Expr.Binary(first, TokenKind.Else, second, _) | Expr.Refinement(second, first, _):
+                        values.push(first)
+                        values.push(second)
+                    Expr.Block(_, _, _, position) | Expr.Comprehension(_, _, _, _, position, _):
+                        blocks.push(chv_result_key(position))
+                    Expr.Match(_, arms, _):
+                        blocks.extend(chv_arm_results(arms))
+                    Expr.Catch(inner, arms, _):
+                        values.push(inner)
+                        blocks.extend(chv_arm_results(arms))
+                    Expr.GetElse(inner, recovery, _):
+                        values.push(inner)
+                        blocks.extend(chv_last_result(recovery))
+                    _:
+                        pass
+                (values, blocks)
+
+        def chv_arm_results(arms: darray[Ast::MatchArm]) -> darray[u64]:
+            can Memory.Allocate, Abort.Panic:
+                [result for arm in arms for result in chv_last_result(arm.body)]
+
+        def chv_last_result(statements: darray[Ast::Stmt]) -> darray[u64]:
+            can Memory.Allocate, Abort.Panic:
+                results: mutable darray[u64] = []
+                if statements.count > 0 and statements[statements.count - 1] is Stmt.Expr(value, _):
+                    results.push(chv_result_key(Ast::expr_pos(value)))
+                results
+
+        # Whether the part FIELD of OBJECT is a reference or a view, also where OBJECT is of a generic
+        # struct, whose fields have no types here.
+        def chv_part_refers(object: Ast::Expr, field: sview, carried: CHVCarriedViews&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                owner: CHVPlacedType = chv_present(chv_carried_type(object, carried, table), table)
+                chv_field_type(owner, field, table).refers or (owner.type_id != 0 and chv_field_is_reference(interned_name(owner.type_id, table), owner.module, field, table))
+
+        # PLACED without `?`: the type of what an optional value holds.
+        def chv_present(placed: CHVPlacedType, table: SymbolTable&) -> CHVPlacedType:
+            can Abort.Panic:
+                return placed if interned_kind(placed.type_id, table) != SemTypeKind.Optional
+                present: CHVPlacedType = chv_placed(interned_elem(placed.type_id, 0, table), placed.module, table)
+                CHVPlacedType{..present, refers: present.refers or placed.refers}
+
+        # The rows of the bindings in which VALUE lies, or what it refers to. None where that is not
+        # known.
+        def chv_places(value: Ast::Expr, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Ident(name, _):
+                        row: usize = chv_carried_row(name, carried)
+                        chv_places_of_name(row, carried) if row < carried.names.count else []
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _) | Expr.Slice(inner, _, _, _):
+                        chv_places(inner, carried, summary, table)
+                    Expr.Index(Expr.Field(address, "cast", _), _, _):
+                        chv_places(address, carried, summary, table) if chv_is_address_of(address) else []
+                    Expr.Field(object, field, _):
+                        holders: darray[usize] = chv_places(object, carried, summary, table)
+                        led: darray[usize] = chv_led_by(object, field, carried, summary, table)
+                        is_known: bool = chv_carried_type(value, carried, table).type_id != 0
+                        led if chv_part_refers(object, field, carried, table) else (holders if is_known else chv_with(holders, led))
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _):
+                        holders: darray[usize] = chv_places(object, carried, summary, table)
+                        element: CHVPlacedType = chv_carried_type(value, carried, table)
+                        led: darray[usize] = chv_led_by(object, "", carried, summary, table)
+                        led if element.refers else (holders if element.type_id != 0 else chv_with(holders, led))
+                    Expr.Call(callee, arguments, _, _):
+                        chv_places_returned(callee, arguments, carried, summary, table)
+                    _:
+                        choices: (values: darray[Ast::Expr], blocks: darray[u64]) = chv_choices(value)
+                        chosen: darray[usize] = [place for choice in choices.values for place in chv_places(choice, carried, summary, table)]
+                        chv_with(chosen, [place for block in choices.blocks for place in chv_led_from(block, CHV_ITSELF, carried)])
+
+        def chv_with(places: darray[usize], others: darray[usize]) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                joined: mutable darray[usize] = places.clone()
+                joined.extend(others)
+                joined
+
+        # What the binding in row ROW stands for: its own place, those it refers to, and for a view
+        # those it views.
+        def chv_places_of_name(row: usize, carried: CHVCarriedViews&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                binding: CHVCarriedName& = &carried.names[row]
+                own: darray[usize] = [binding.place, row] if binding.is_kept and binding.place != row else [binding.place]
+                referred: darray[usize] = chv_with(own, chv_led_from(row.u64(), CHV_ITSELF, carried))
+                chv_with(referred, chv_led_from(row.u64(), "", carried)) if binding.placed_type.is_view else referred
+
+        # Where a reference lies that a call of CALLEE returns: with what the function returns a view
+        # of.
+        def chv_places_returned(callee: Ast::Expr, arguments: darray[Ast::Expr], carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                returned: CHVPlacedType = chv_returned_type(callee, arguments, carried, table)
+                # A value that is no reference lies nowhere yet.
+                return [] if returned.type_id != 0 and not returned.refers
+                called: (rows: darray[sview], given: darray[Ast::Expr]) = chv_called_rows(callee, arguments, carried, summary, table)
+                match callee:
+                    Expr.Field(receiver, "view", _) if called.rows.count == 0:
+                        chv_places(receiver, carried, summary, table)
+                    _:
+                        [reference.place for reference in chv_returned_references(called.rows, called.given, carried, summary, table)]
+
+        # The references that a call of the functions of ROWS returns of what it is given.
+        def chv_returned_references(rows: darray[sview]&, given: darray[Ast::Expr]&, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[CHVReference]:
+            can Memory.Allocate, Abort.Panic:
+                for source, argument in given.enumerate() |returned: darray[CHVReference] = []| -> returned:
+                    returned.extend(chv_references_to(argument, "", carried, summary, table)) if chv_any_views_storage(rows, CHV_RETURNED, source, summary)
+                    returned.extend(chv_references_in(argument, carried, summary, table)) if chv_any_stores_view(rows, CHV_RETURNED, source, summary)
+
+        # A reference in FIELD to each place that VALUE lies in or refers to.
+        def chv_references_to(value: Ast::Expr, field: sview @source, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[CHVReference]:
+            can Memory.Allocate, Abort.Panic:
+                [CHVReference{holder: 0, field: field, place: place} for place in chv_places(value, carried, summary, table)]
+
+        # The references that VALUE holds, each in its field.
+        def chv_references_in(value: Ast::Expr, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[CHVReference]:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Ident(_, _) | Expr.Field(_, _, _) | Expr.Index(_, _, _) | Expr.IndexN(_, _, _):
+                        chv_held_references([place.u64() for place in chv_places(value, carried, summary, table)], carried)
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        chv_references_in(inner, carried, summary, table)
+                    Expr.Slice(_, _, _, _):
+                        chv_references_to(value, "", carried, summary, table)
+                    Expr.Construct(type_expression, fields, _):
+                        chv_references_of_fields(ident_name_of(type_expression), fields, carried, summary, table)
+                    Expr.RecordUpdate(base, fields, _):
+                        kept: mutable darray[CHVReference] = chv_references_in(base, carried, summary, table)
+                        kept.extend(chv_references_of_fields("", fields, carried, summary, table))
+                        kept
+                    Expr.Tuple(parts, _):
+                        chv_references_of_parts(parts, true, carried, summary, table)
+                    Expr.Array(parts, _) | Expr.SetLit(parts, _):
+                        chv_references_of_parts(parts, false, carried, summary, table)
+                    Expr.Call(callee, arguments, _, _):
+                        called: (rows: darray[sview], given: darray[Ast::Expr]) = chv_called_rows(callee, arguments, carried, summary, table)
+                        return chv_returned_references(called.rows, called.given, carried, summary, table) if called.rows.count > 0
+                        chv_references_of_parts(arguments, true, carried, summary, table) if chv_makes_value(callee, carried, table) else (chv_references_of_parts(called.given, false, carried, summary, table) if callee is Expr.Field(_, _, _) else [])
+                    _:
+                        choices: (values: darray[Ast::Expr], blocks: darray[u64]) = chv_choices(value)
+                        chosen: mutable darray[CHVReference] = chv_held_references(choices.blocks, carried)
+                        for choice in choices.values |chosen|:
+                            chosen.extend(chv_references_in(choice, carried, summary, table))
+                        chosen
+
+        # Whether a call of CALLEE makes a struct or a variant of what it is given, as `Link(table)` and
+        # `Holding.One(table)` do. Of what a function gives that is not known here, nothing is known.
+        def chv_makes_value(callee: Ast::Expr, carried: CHVCarriedViews&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match callee:
+                    Expr.Ident(name, _): chv_carried_row(name, carried) == carried.names.count and chv_names_another_kind(name, table)
+                    Expr.Field(owner, _, _): ident_name_of(owner) != "" and chv_makes_value(owner, carried, table)
+                    Expr.Scope(_, name, _): chv_names_another_kind(name, table)
+                    Expr.Index(head, _, _) | Expr.IndexN(head, _, _): chv_makes_value(head, carried, table)
+                    _: false
+
+        # What HOLDERS hold in their fields.
+        def chv_held_references(holders: darray[u64], carried: CHVCarriedViews&) -> darray[CHVReference]:
+            can Memory.Allocate, Abort.Panic:
+                [known for known in carried.references if known.field != CHV_ITSELF and any holder in holders where holder == known.holder]
+
+        # The references in PARTS. A part that is a place counts as a reference to it where
+        # MAY_REFER, as `table` in `(table, 1)` does.
+        def chv_references_of_parts(parts: darray[Ast::Expr], may_refer: bool, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[CHVReference]:
+            can Memory.Allocate, Abort.Panic:
+                for part in parts |references: darray[CHVReference] = []| -> references:
+                    references.extend(chv_references_to(part, "", carried, summary, table)) if may_refer or chv_carried_type(part, carried, table).refers
+                    references.extend(chv_references_in(part, carried, summary, table))
+
+        # The references of a struct of the type named OWNER, or of one that is not known where that is
+        # "", whose fields get FIELDS.
+        def chv_references_of_fields(owner: sview, fields: darray[Ast::FieldInit], carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[CHVReference]:
+            can Memory.Allocate, Abort.Panic:
+                for field in fields |references: darray[CHVReference] = []| -> references:
+                    declared: CHVPlacedType = chv_struct_field_type(owner, carried.module, field.name, table) if owner != "" else CHVPlacedType{}
+                    refers: bool = declared.refers or declared.type_id == 0
+                    references.extend(chv_references_to(field.value, field.name, carried, summary, table)) if refers
+                    references.extend(chv_references_in(field.value, carried, summary, table)) if not declared.refers
+
+        # Notes that HOLDER holds what VALUE does.
+        def chv_note_references(holder: u64, value: Ast::Expr, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for held in chv_references_in(value, carried, summary, table) |carried|:
+                    chv_add_reference(CHVReference{holder: holder, field: held.field, place: held.place}, carried)
+
+        # Notes that FIELD of HOLDER refers to where VALUE lies.
+        def chv_note_places(holder: u64, field: sview @source, value: Ast::Expr, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for place in chv_places(value, carried, summary, table) |carried|:
+                    chv_add_reference(CHVReference{holder: holder, field: field, place: place}, carried) if holder != place.u64() or field != CHV_ITSELF
+
+        # Notes what the binding in row ROW refers to and holds, made from VALUE or, where IS_PART, from
+        # a part of it.
+        def chv_note_binding(row: usize, value: Ast::Expr, is_part: bool, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                placed_type: CHVPlacedType = carried.names[row].placed_type
+                chv_note_references(row.u64(), value, carried, summary, table)
+                if placed_type.refers and not is_part:
+                    chv_note_places(row.u64(), "" if placed_type.is_view else CHV_ITSELF, value, carried, summary, table)
+                elif is_part and (placed_type.refers or placed_type.type_id == 0):
+                    # The part may be any of the references that VALUE holds, or what VALUE refers to.
+                    chv_note_places(row.u64(), CHV_ITSELF, value, carried, summary, table) if chv_carried_type(value, carried, table).refers
+                    for held in chv_references_in(value, carried, summary, table) |carried|:
+                        chv_add_reference(CHVReference{holder: row.u64(), field: CHV_ITSELF, place: held.place}, carried)
+
+        # Where a store into TARGET lands, a part of a place: in what holds that part.
+        def chv_places_stored_in(target: Ast::Expr, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Paren(inner, _): chv_places_stored_in(inner, carried, summary, table)
+                    Expr.Field(object, _, _) | Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Slice(object, _, _, _): chv_places(object, carried, summary, table)
+                    _: chv_places(target, carried, summary, table)
+
+        # PART, what the field or the element VALUE holds, with what is stored behind it where it is a
+        # reference.
+        def chv_with_stored_behind(value: Ast::Expr, part: CHVCarriedSets, carried: CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> CHVCarriedSets:
+            can Memory.Allocate, Abort.Panic:
+                return part if carried.references.count == 0 or not chv_carried_type(value, carried, table).refers
+                for place in chv_places(value, carried, summary, table) |sets: CHVCarriedSets = part| -> sets:
+                    sets <- chv_joined(sets, chv_lying_in(0, carried.names[place].sets))
+
+        # Adds that SETS are stored in each of PLACES, at ESCAPE.
+        def chv_store_in_places(places: darray[usize], sets: CHVCarriedSets, escape: CHVEscape, carried: mutable CHVCarriedViews&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for place in places |carried|:
+                    chv_carry_at(place, chv_lying_in(0, sets), carried)
+                    chv_add_escape(sets, escape, carried) if carried.names[place].is_kept
+
+        # Adds what a call of the functions of ROWS stores of its argument SOURCE among GIVEN behind
+        # the argument TARGET.
+        def chv_store_behind(rows: darray[sview]&, given: darray[Ast::Expr]&, target: usize, source: usize, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                sets: CHVCarriedSets = chv_carried_through(rows, CHV_BEHIND + target, source, given, carried, summary, reference_sites, table)
+                return if chv_holds_no_view(sets)
+                lent: Ast::Expr = chv_lent(given[target])
+                led: mutable darray[usize] = [reference.place for reference in chv_references_in(lent, carried, summary, table)]
+                led.extend(chv_places(lent, carried, summary, table)) if chv_carried_type(lent, carried, table).refers
+                form: CHVEscapeForm = CHVEscapeForm.LentToCall if chv_any_views_storage(rows, CHV_BEHIND + target, source, summary) else CHVEscapeForm.GivenToCall
+                escape: CHVEscape = CHVEscape{position: chv_escape_position(given[source]), form: form, argument: (target + CHV_DIAGNOSTIC_ARGUMENT_NUMBER_BASE).u32()}
+                chv_store_in_places(chv_reached_from(led, carried), sets, escape, carried)
+
+        # Binds what the references of each of PARAMETERS lead to. The place behind one stands for all
+        # that further references lead to as well.
+        def chv_bind_behind(parameters: darray[Ast::ParamDecl], module: sview, holders: CHVHolders&, carried: mutable CHVCarriedViews&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for position, parameter in parameters.enumerate() |carried|:
+                    continue if not chv_leads_to_storage(parameter.type_expression, module, holders.leading, table)
+                    row: usize = chv_bind("", CHVCarriedSets{}, CHVPlacedType{}, carried)
+                    carried.names[row].is_kept <- true
+                    carried.behind.push(CHVBehind{parameter: position, row: row})
+                    chv_add_reference(CHVReference{holder: position.u64(), field: "", place: row}, carried)
+                    chv_add_reference(CHVReference{holder: row.u64(), field: "", place: row}, carried)
+
+        # Adds the rows of what CARRIER stores behind its parameters. Returns whether one is new.
+        def chv_add_rows_behind(carrier: CHVCarrier&, carried: CHVCarriedViews&, summary: mutable StoreThroughSummary&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for behind in carried.behind |summary, added: bool = false| -> added:
+                    # Tells callers cheaply that the function stores behind some parameter.
+                    stores: bool = not chv_holds_no_view(carried.names[behind.row].sets)
+                    added <- chv_add_row(sts_stored_view_key(carrier.name, CHV_BEHIND, CHV_BEHIND), summary) or added if stores
+                    added <- chv_add_row(sts_stored_view_key(carrier.own_name, CHV_BEHIND, CHV_BEHIND), summary) or added if stores and carrier.own_name != ""
+                    added <- chv_add_rows(carrier, CHV_BEHIND + behind.parameter, carried.names[behind.row].sets, summary) or added
