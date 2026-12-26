@@ -1,0 +1,193 @@
+include "./platform/timed_conditions.elisa"
+
+"""
+Queues between the threads of one program that never hold more than they were given room for. Whoever offers an item is told at
+once whether the queue took it, and waits for nothing but the lock, so a slow receiver shows itself to the sender as `Full`
+instead of as memory that fills up.
+
+An item is a value of a fixed size and some bytes that go with it, which the queue copies in and out. The item itself must own no
+memory and refer to none that may end before it is taken. Items come out in the order in which they went in, each once.
+
+A queue is a handle: its copies name the same queue, and it can be given to a thread. `released` ends it, after every thread that
+has a copy is done with it.
+"""
+
+# What became of an offer.
+enum Offered:
+    Taken
+    # There is no room for one more item, or for its bytes, until some are taken.
+    Full
+    # The bytes are more than an empty queue has room for.
+    TooLong
+    # The queue takes nothing any more.
+    Closed
+
+module BoundedQueues:
+    public:
+        struct BoundedQueue[Item]:
+            private:
+                address: uintptr
+
+        # A queue for at most ITEMS items with at most BYTES bytes in all, or null where there is no memory for it.
+        def opened[Item](items: usize, bytes: usize) -> BoundedQueue[Item]? can[Memory{Allocate,Release}]:
+            requires items > 0
+            return null if items > LargestRoom / size_of(Slot[Item]) or bytes > LargestRoom
+            state: QueueState = QueueState{lock: mutex(), arrived: TimedConditions::made(), slots: room(items * size_of(Slot[Item])), bytes: room(max(bytes, 1)), item_room: items, byte_room: bytes, first: 0, count: 0, first_byte: 0, used: 0, closed: false}
+            address: uintptr = room(size_of(QueueState))
+            whole: bool = address != 0 and state.slots != 0 and state.bytes != 0 and state.lock.handle != null and state.arrived.handle != null
+            if not whole:
+                given_back(state, address)
+                return null
+            trusted Unsafe.PointerCast:
+                place: mutable heap QueueState& = address.cast[mutable heap QueueState&]
+                place[0] <- state
+            BoundedQueue[Item]{address: address}
+
+        # Puts an item with its bytes at the end, or says why not and leaves the queue as it is.
+        def offer[Item](queue: BoundedQueue[Item], item: Item, bytes: view[u8] = []) -> Offered can[Sync{Lock,Unlock,Notify}, Abort.Panic]:
+            state: mutable QueueState& = state_at(queue.address)
+            guard: MutexGuard[Held] = mutex_lock(&state.lock)
+            answer: Offered = room_for(state, bytes.len)
+            if answer == Offered.Taken:
+                place: usize = (state.first + state.count) % state.item_room
+                trusted Unsafe.PointerCast:
+                    slots: mutable Slot[Item]& = state.slots.cast[mutable Slot[Item]&]
+                    slots[place] <- Slot[Item]{item: item, size: bytes.len}
+                put(state, bytes)
+                state.count <- state.count + 1
+                notify_one(&state.arrived)
+            mutex_unlock(move guard)
+            answer
+
+        # Takes the oldest item and puts its bytes in place of what BYTES holds. Waits while the queue is empty, and gives null
+        # once it is closed and everything was taken.
+        def take[Item](queue: BoundedQueue[Item], bytes: mutable darray[u8]&) -> Item? can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Abort.Panic]:
+            state: mutable QueueState& = state_at(queue.address)
+            guard: mutable MutexGuard[Held] = mutex_lock(&state.lock)
+            trusted Unsafe.AssumeProgress:
+                while state.count == 0 and not state.closed:
+                    guard <- cond_wait(&state.arrived, move guard)
+            item: Item? = oldest[Item](state, bytes)
+            mutex_unlock(move guard)
+            item
+
+        # The same, but gives null as well where nothing came within MICROSECONDS. With 0 it only looks.
+        def take_within[Item](queue: BoundedQueue[Item], bytes: mutable darray[u8]&, microseconds: u64) -> Item? can[Sync{Lock,Unlock,Wait}, Memory.Allocate, Time.Read, Abort.Panic]:
+            state: mutable QueueState& = state_at(queue.address)
+            guard: MutexGuard[Held] = mutex_lock(&state.lock)
+            if microseconds > 0 and state.count == 0 and not state.closed:
+                awaited(state, microseconds)
+            item: Item? = oldest[Item](state, bytes)
+            mutex_unlock(move guard)
+            item
+
+        # How many items wait.
+        def waiting[Item](queue: BoundedQueue[Item]) -> usize can[Sync{Lock,Unlock}, Abort.Panic]:
+            state: mutable QueueState& = state_at(queue.address)
+            guard: MutexGuard[Held] = mutex_lock(&state.lock)
+            count: usize = state.count
+            mutex_unlock(move guard)
+            count
+
+        # Takes nothing from now on. What waits can still be taken, and whoever waits for more is woken.
+        def close[Item](queue: BoundedQueue[Item]) -> void can[Sync{Lock,Unlock,Notify}, Abort.Panic]:
+            state: mutable QueueState& = state_at(queue.address)
+            guard: MutexGuard[Held] = mutex_lock(&state.lock)
+            state.closed <- true
+            notify_all(&state.arrived)
+            mutex_unlock(move guard)
+
+        # Ends the queue and drops what still waits. No thread may use a copy of it any more.
+        def released[Item](queue: BoundedQueue[Item]) -> void can[Memory.Release]:
+            trusted Unsafe.PointerCast:
+                given_back(state_at(queue.address)[0], queue.address)
+
+    private:
+        struct Slot[Item]:
+            item: Item
+            size: usize
+
+        struct QueueState:
+            lock: mutable Mutex
+            arrived: mutable CondVar
+            # The addresses of a ring of slots and of a ring of bytes, and how many each has room for.
+            slots: uintptr
+            bytes: uintptr
+            item_room: usize
+            byte_room: usize
+            first: mutable usize
+            count: mutable usize
+            first_byte: mutable usize
+            used: mutable usize
+            closed: mutable bool
+
+        const LargestRoom: usize = 0x3fffffffffffffff
+
+        def room(bytes: usize) -> uintptr can[Memory.Allocate]:
+            trusted Unsafe.PointerCast:
+                block: heap void& = get malloc(bytes) else return 0
+                block.cast[uintptr]
+
+        def state_at(address: uintptr) -> mutable QueueState&:
+            trusted Unsafe.PointerCast:
+                address.cast[mutable QueueState&]
+
+        def given_back(given: QueueState, address: uintptr) -> void can[Memory.Release]:
+            state: mutable QueueState = given
+            mutex_dispose(&state.lock)
+            condvar_dispose(&state.arrived)
+            for block in [state.slots, state.bytes, address]:
+                trusted Unsafe.PointerCast, Unsafe.Alias:
+                    free(block.cast[heap void&]) if block != 0
+
+        def room_for(state: QueueState&, bytes: usize) -> Offered:
+            if state.closed:
+                Offered.Closed
+            elif bytes > state.byte_room:
+                Offered.TooLong
+            elif state.count == state.item_room or bytes > state.byte_room - state.used:
+                Offered.Full
+            else:
+                Offered.Taken
+
+        # The ring's bytes, all of them.
+        def ring(state: QueueState&) -> mutable view[u8]:
+            trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                state.bytes.cast[mutable u8&][0:state.byte_room]
+
+        # Copies BYTES behind those in the ring, in two parts where they go past its end.
+        def put(state: mutable QueueState&, bytes: view[u8]) -> void can[Abort.Panic]:
+            return if bytes.len == 0
+            start: usize = (state.first_byte + state.used) % state.byte_room
+            before_end: usize = min(bytes.len, state.byte_room - start)
+            _ =
+                target: mutable view[u8] = ring(state)
+                target[start:start + before_end] <- bytes[:before_end]
+                target[0:bytes.len - before_end] <- bytes[before_end:]
+            state.used <- state.used + bytes.len
+
+        def oldest[Item](state: mutable QueueState&, bytes: mutable darray[u8]&) -> Item? can[Memory.Allocate, Abort.Panic]:
+            return null if state.count == 0
+            trusted Unsafe.PointerCast:
+                slots: Slot[Item]& = state.slots.cast[Slot[Item]&]
+                slot: Slot[Item] = slots[state.first]
+                bytes.clear()
+                if slot.size > 0:
+                    before_end: usize = min(slot.size, state.byte_room - state.first_byte)
+                    bytes.extend(ring(state)[state.first_byte:state.first_byte + before_end])
+                    bytes.extend(ring(state)[0:slot.size - before_end])
+                    state.first_byte <- (state.first_byte + slot.size) % state.byte_room
+                state.used <- state.used - slot.size
+                state.first <- (state.first + 1) % state.item_room
+                state.count <- state.count - 1
+                slot.item
+
+        def awaited(state: mutable QueueState&, microseconds: u64) -> void can[Sync.Wait, Time.Read, Abort.Panic]:
+            condition: void& = get state.arrived.handle else panic("a queue without a condition")
+            lock: void& = get state.lock.handle else panic("a queue without a lock")
+            began: u64 = monotonic_microseconds()
+            trusted Unsafe.AssumeProgress:
+                while state.count == 0 and not state.closed |passed: u64 = 0|:
+                    TimedConditions::wait(condition, lock, microseconds - passed)
+                    passed <- monotonic_microseconds() - began
+                    break if passed >= microseconds
