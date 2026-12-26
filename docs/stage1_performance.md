@@ -50,6 +50,9 @@ Generated-code quality is never traded for compile speed.
   FOLDER and reuses it when the partition comes up again unchanged, so a rebuild after a small
   edit compiles only the partitions the edit reaches. The development rebuild uses
   `build/stage1-part-cache`. See [partition_object_cache.md](compiler/partition_object_cache.md).
+- `ELISA_STAGE1_OBJECT_CACHE_DIR=FOLDER` keeps the objects of optimised builds in FOLDER and
+  leaves out the passes and the code generator where a program's module is that of an earlier
+  object. See [object_cache.md](compiler/object_cache.md).
 - Script: run each workload once, serially, with `ulimit -s unlimited`,
   `ELISA_HOST_LINUX=1 ELISA_HOST_X86_64=1`.
 - Profiling: ptrace attach is blocked on the box; `valgrind --tool=callgrind` works, and so
