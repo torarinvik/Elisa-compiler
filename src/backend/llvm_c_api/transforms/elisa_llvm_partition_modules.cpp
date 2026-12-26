@@ -1,6 +1,7 @@
 // Implementation of elisa_llvm_partition_modules.h. The partition copy follows
-// llvm::CloneModule, but creates only the globals and functions the partition reaches, so it
-// costs in proportion to the partition rather than to the module.
+// llvm::CloneModule, but creates only the globals and functions the partition reaches, and finds
+// them through an index of the module, so it costs in proportion to the partition rather than to
+// the module.
 #include "elisa_llvm_partition_modules.h"
 
 #include <llvm/ADT/DenseMap.h>
@@ -19,9 +20,27 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/ValueMapper.h>
 
+#include <algorithm>
 #include <memory>
+#include <vector>
 
 using namespace llvm;
+
+// The module's globals, then its functions, each in the module's order, and the place of each.
+struct ElisaOpaquePartitionSource {
+  explicit ElisaOpaquePartitionSource(const Module &module) : module(module) {
+    for (const GlobalVariable &global : module.globals()) values.push_back(&global);
+    global_count = values.size();
+    for (const Function &function : module) values.push_back(&function);
+    places.reserve(values.size());
+    for (size_t place = 0; place < values.size(); ++place) places[values[place]] = static_cast<uint32_t>(place);
+  }
+
+  const Module &module;
+  std::vector<const GlobalObject *> values;
+  size_t global_count = 0;
+  DenseMap<const GlobalValue *, uint32_t> places;
+};
 
 namespace {
 
@@ -29,54 +48,54 @@ namespace {
 // following references from the definitions it always holds.
 class PartitionReach {
 public:
-  PartitionReach(const Module &source, const uint8_t *globals, const uint8_t *functions) {
-    size_t index = 0;
-    for (const GlobalVariable &global : source.globals()) requested_[&global] = globals[index++];
-    index = 0;
-    for (const Function &function : source) requested_[&function] = functions[index++];
-  }
+  PartitionReach(const ElisaOpaquePartitionSource &source, const uint8_t *globals, const uint8_t *functions)
+      : source_(source), globals_(globals), functions_(functions), held_(source.values.size(), Absent) {}
 
   // Follow everything reachable from the definitions marked Define and from the module's
   // named metadata. False when the partition cannot be copied: a block address of a function
   // it only declares.
-  bool walk(const Module &source) {
-    for (const GlobalVariable &global : source.globals())
-      if (!global.isDeclaration() && requested_[&global] == ElisaPartitionDefine) include(&global);
-    for (const Function &function : source)
-      if (!function.isDeclaration() && requested_[&function] == ElisaPartitionDefine) include(&function);
-    for (const NamedMDNode &named : source.named_metadata())
+  bool walk() {
+    for (size_t place = 0; place < source_.values.size(); ++place)
+      if (requested(place) == ElisaPartitionDefine && !source_.values[place]->isDeclaration()) include(place);
+    for (const NamedMDNode &named : source_.module.named_metadata())
       for (const MDNode *node : named.operands()) visit_metadata(node);
     while (!pending_.empty()) {
-      const GlobalValue *value = pending_.pop_back_val();
+      const uint32_t place = pending_.pop_back_val();
+      const GlobalValue *value = source_.values[place];
       SmallVector<std::pair<unsigned, MDNode *>, 4> attachments;
       if (const auto *global = dyn_cast<GlobalVariable>(value)) {
         global->getAllMetadata(attachments);
-        if (defined_.contains(global)) visit_value(global->getInitializer());
+        if (defined(place)) visit_value(global->getInitializer());
       } else if (const auto *function = dyn_cast<Function>(value)) {
         function->getAllMetadata(attachments);
-        if (defined_.contains(function)) visit_body(*function);
+        if (defined(place)) visit_body(*function);
       }
       for (const auto &attachment : attachments) visit_metadata(attachment.second);
     }
+    std::sort(included_.begin(), included_.end());
     for (const Function *function : block_address_targets_)
-      if (!defined_.contains(function)) return false;
+      if (!defined(source_.places.at(function))) return false;
     return true;
   }
 
-  bool included(const GlobalValue *value) const { return included_.contains(value); }
-  bool defined(const GlobalValue *value) const { return defined_.contains(value); }
-  bool imported(const GlobalValue *value) const {
-    auto found = requested_.find(value);
-    return found != requested_.end() && found->second == ElisaPartitionImport;
-  }
+  // The places of what the partition holds, in the module's order.
+  const std::vector<uint32_t> &included() const { return included_; }
+  bool defined(size_t place) const { return held_[place] == Defined; }
+  bool imported(size_t place) const { return requested(place) == ElisaPartitionImport; }
 
 private:
-  void include(const GlobalValue *value) {
-    if (!included_.insert(value).second) return;
-    auto found = requested_.find(value);
-    const uint8_t request = found == requested_.end() ? ElisaPartitionDeclare : found->second;
-    if (!value->isDeclaration() && request != ElisaPartitionDeclare) defined_.insert(value);
-    pending_.push_back(value);
+  enum Held : uint8_t { Absent, Declared, Defined };
+
+  uint8_t requested(size_t place) const {
+    return place < source_.global_count ? globals_[place] : functions_[place - source_.global_count];
+  }
+
+  void include(uint32_t place) {
+    if (held_[place] != Absent) return;
+    const bool is_defined = !source_.values[place]->isDeclaration() && requested(place) != ElisaPartitionDeclare;
+    held_[place] = is_defined ? Defined : Declared;
+    included_.push_back(place);
+    pending_.push_back(place);
   }
 
   void visit_body(const Function &function) {
@@ -96,7 +115,7 @@ private:
 
   void visit_value(const Value *value) {
     if (const auto *global = dyn_cast<GlobalValue>(value)) {
-      include(global);
+      include(source_.places.at(global));
       return;
     }
     if (const auto *wrapped = dyn_cast<MetadataAsValue>(value)) {
@@ -119,12 +138,14 @@ private:
       for (const MDOperand &operand : node->operands()) visit_metadata(operand.get());
   }
 
-  DenseMap<const GlobalValue *, uint8_t> requested_;
-  DenseSet<const GlobalValue *> included_;
-  DenseSet<const GlobalValue *> defined_;
+  const ElisaOpaquePartitionSource &source_;
+  const uint8_t *globals_;
+  const uint8_t *functions_;
+  std::vector<uint8_t> held_;
+  std::vector<uint32_t> included_;
   DenseSet<const Constant *> constants_;
   DenseSet<const Metadata *> metadata_;
-  SmallVector<const GlobalValue *, 64> pending_;
+  SmallVector<uint32_t, 64> pending_;
   SmallVector<const Function *, 4> block_address_targets_;
 };
 
@@ -140,15 +161,22 @@ void copy_comdat(GlobalObject *copy, const GlobalObject *original) {
 
 extern "C" {
 
-LLVMModuleRef ElisaLLVMClonePartition(LLVMModuleRef module, const uint8_t *globals, size_t global_count,
-                                      const uint8_t *functions, size_t function_count) {
+ElisaPartitionSourceRef ElisaLLVMCreatePartitionSource(LLVMModuleRef module) {
   const Module &source = *unwrap(module);
   if (!source.alias_empty() || !source.ifunc_empty()) return nullptr;
-  if (static_cast<size_t>(std::distance(source.global_begin(), source.global_end())) != global_count ||
-      static_cast<size_t>(std::distance(source.begin(), source.end())) != function_count)
-    return nullptr;
-  PartitionReach reach(source, globals, functions);
-  if (!reach.walk(source)) return nullptr;
+  return new ElisaOpaquePartitionSource(source);
+}
+
+void ElisaLLVMDisposePartitionSource(ElisaPartitionSourceRef source) { delete source; }
+
+LLVMModuleRef ElisaLLVMClonePartition(ElisaPartitionSourceRef indexed, const uint8_t *globals, size_t global_count,
+                                      const uint8_t *functions, size_t function_count) {
+  if (indexed->global_count != global_count || indexed->values.size() - global_count != function_count) return nullptr;
+  const Module &source = indexed->module;
+  PartitionReach reach(*indexed, globals, functions);
+  if (!reach.walk()) return nullptr;
+  const std::vector<uint32_t> &included = reach.included();
+  const auto first_function = std::lower_bound(included.begin(), included.end(), global_count);
 
   auto partition = std::make_unique<Module>(source.getModuleIdentifier(), source.getContext());
   partition->setSourceFileName(source.getSourceFileName());
@@ -158,43 +186,43 @@ LLVMModuleRef ElisaLLVMClonePartition(LLVMModuleRef module, const uint8_t *globa
 
   // Every value first, in the module's order, so initializers and bodies can refer to any.
   ValueToValueMapTy map;
-  for (const GlobalVariable &global : source.globals()) {
-    if (!reach.included(&global)) continue;
+  for (auto place = included.begin(); place != first_function; ++place) {
+    const auto &global = *cast<GlobalVariable>(indexed->values[*place]);
     auto *copy = new GlobalVariable(*partition, global.getValueType(), global.isConstant(), global.getLinkage(),
                                     nullptr, global.getName(), nullptr, global.getThreadLocalMode(),
                                     global.getType()->getAddressSpace());
     copy->copyAttributesFrom(&global);
     map[&global] = copy;
   }
-  for (const Function &function : source) {
-    if (!reach.included(&function)) continue;
+  for (auto place = first_function; place != included.end(); ++place) {
+    const auto &function = *cast<Function>(indexed->values[*place]);
     Function *copy = Function::Create(cast<FunctionType>(function.getValueType()), function.getLinkage(),
                                       function.getAddressSpace(), function.getName(), partition.get());
     copy->copyAttributesFrom(&function);
     map[&function] = copy;
   }
 
-  for (const GlobalVariable &global : source.globals()) {
-    if (!reach.included(&global)) continue;
+  for (auto place = included.begin(); place != first_function; ++place) {
+    const auto &global = *cast<GlobalVariable>(indexed->values[*place]);
     auto *copy = cast<GlobalVariable>(map[&global]);
     SmallVector<std::pair<unsigned, MDNode *>, 1> attachments;
     global.getAllMetadata(attachments);
     for (const auto &attachment : attachments)
       copy->addMetadata(attachment.first, *MapMetadata(attachment.second, map));
     if (global.isDeclaration()) continue;
-    if (!reach.defined(&global)) {
+    if (!reach.defined(*place)) {
       copy->setLinkage(GlobalValue::ExternalLinkage);
       continue;
     }
     copy->setInitializer(MapValue(global.getInitializer(), map));
     copy_comdat(copy, &global);
-    if (reach.imported(&global)) copy->setLinkage(GlobalValue::AvailableExternallyLinkage);
+    if (reach.imported(*place)) copy->setLinkage(GlobalValue::AvailableExternallyLinkage);
   }
 
-  for (const Function &function : source) {
-    if (!reach.included(&function)) continue;
+  for (auto place = first_function; place != included.end(); ++place) {
+    const auto &function = *cast<Function>(indexed->values[*place]);
     auto *copy = cast<Function>(map[&function]);
-    if (function.isDeclaration() || !reach.defined(&function)) {
+    if (function.isDeclaration() || !reach.defined(*place)) {
       SmallVector<std::pair<unsigned, MDNode *>, 1> attachments;
       function.getAllMetadata(attachments);
       for (const auto &attachment : attachments)
@@ -214,7 +242,7 @@ LLVMModuleRef ElisaLLVMClonePartition(LLVMModuleRef module, const uint8_t *globa
     CloneFunctionInto(copy, &function, map, CloneFunctionChangeType::ClonedModule, returns);
     if (function.hasPersonalityFn()) copy->setPersonalityFn(MapValue(function.getPersonalityFn(), map));
     copy_comdat(copy, &function);
-    if (reach.imported(&function)) copy->setLinkage(GlobalValue::AvailableExternallyLinkage);
+    if (reach.imported(*place)) copy->setLinkage(GlobalValue::AvailableExternallyLinkage);
   }
 
   for (const NamedMDNode &named : source.named_metadata()) {

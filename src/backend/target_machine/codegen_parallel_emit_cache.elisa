@@ -30,10 +30,10 @@ passes and the target set-up of the compiler doing the emission, and the LLVM bu
 scripts/stage1_build_support/stage1_rebuild.sh does so.
 
 The partitions are dealt to ELISA_STAGE1_JOBS worker lanes through a pipe, largest first. The
-root of the lanes first gives the symbols that cross partitions their bridge names, once for all
-of them. A lane forks one process per partition, which copies the partition out of the module
-(part_cache_clone), restores its object or compiles and stores it, and exits. Copying costs in
-proportion to the partition; cutting a whole copy of the module down to it, as the uncached
+root of the lanes first gives the symbols that cross partitions their bridge names and indexes the
+module (part_cache_source), once for all of them. A lane copies each partition out of the module
+(part_cache_clone) and restores its object, or forks a process that compiles and stores it. Copying
+costs in proportion to the partition; cutting a whole copy of the module down to it, as the uncached
 workers do, costs in proportion to the module, for every partition. A cache folder that cannot
 be written only means misses.
 """
@@ -114,6 +114,16 @@ extend Backend:
         const PART_CACHE_CUT_WEIGHT: i64 = 10000
         # Part numbers travel through the lanes' pipe as one byte each.
         const PART_CACHE_MAX_PARTS: i64 = 255
+
+        # What every partition of a module is copied out of, built once for all lanes.
+        struct PartSource:
+            # The module with the place of each of its values (ElisaLLVMCreatePartitionSource).
+            indexed: void&
+            # What partition 0 holds of each global, and what each other partition does.
+            globals_of_first: darray[ElisaPartitionDefinition]
+            globals_of_others: darray[ElisaPartitionDefinition]
+            # What a partition holds of each function that it does not own.
+            functions: darray[ElisaPartitionDefinition]
 
         struct PartObjectCache:
             # NUL-terminated, without a trailing slash.
@@ -399,42 +409,50 @@ extend Backend:
             return ElisaPartitionDefinition.Define if part == 0 or not part_global_defined_once(global_value, layout.foreign)
             ElisaPartitionDefinition.Import if LLVMIsGlobalConstant(global_value) != 0 else ElisaPartitionDefinition.Declare
 
-        # What partition PART holds of the function at POSITION: its own functions and those
+        # What a partition holds of the function at POSITION, unless it owns that: the functions
         # of no partition are defined, the small ones of other partitions it calls imported.
-        def part_cache_function_definition(function: LLVMValueRef, position: usize, layout: PartLayout&, part: i64) -> ElisaPartitionDefinition:
-            owner: i64 = layout.owners[position]
-            if owner < 0:
+        def part_cache_function_definition(function: LLVMValueRef, position: usize, layout: PartLayout&) -> ElisaPartitionDefinition:
+            if layout.owners[position] < 0:
                 return ElisaPartitionDefinition.Declare if LLVMIsDeclaration(function) != 0
                 return ElisaPartitionDefinition.Import if LLVMGetLinkage(function) == PART_LINKAGE_AVAILABLE_EXTERNALLY
                 return ElisaPartitionDefinition.Define
-            return ElisaPartitionDefinition.Define if owner == part
             ElisaPartitionDefinition.Import if layout.importable[position] else ElisaPartitionDefinition.Declare
 
-        # PART of M as a module of its own: what part_restrict_module and part_cache_trim would
-        # leave of M for PART, copied out of M instead of cut down from a whole copy of it, so
-        # it costs in proportion to the partition. Null when the copy failed.
-        def part_cache_clone(m: LLVMModuleRef, layout: PartLayout&, part: i64) -> LLVMModuleRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # What partition PART holds of each global of M, in M's order. The list ends with a spare
+        # element, so that its first address exists when M has no globals.
+        def part_cache_global_definitions(m: LLVMModuleRef, layout: PartLayout&, part: i64) -> darray[ElisaPartitionDefinition] can[Abort.Panic, Memory.Allocate]:
             globals: mutable darray[ElisaPartitionDefinition] = while global_opt is global_value |global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m), globals: mutable darray[ElisaPartitionDefinition] = []| -> globals:
                 globals.push(part_cache_global_definition(global_value, layout, part))
                 global_opt <- LLVMGetNextGlobal(global_value)
-            functions: mutable darray[ElisaPartitionDefinition] = while function_opt is function |function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m), functions: mutable darray[ElisaPartitionDefinition] = []| -> functions:
-                functions.push(part_cache_function_definition(function, functions.count, layout, part))
-                function_opt <- LLVMGetNextFunction(function)
-            global_count: usize = globals.count
-            function_count: usize = functions.count
-            # A spare element past each list, so that its first address exists when the module
-            # has no globals or no functions; the counts leave it out.
             globals.push(ElisaPartitionDefinition.Declare)
-            functions.push(ElisaPartitionDefinition.Declare)
-            ElisaLLVMClonePartition(m, (&globals[0]).cast[void&], global_count, (&functions[0]).cast[void&], function_count)
+            globals
 
-        # A cached partition's own work, in its lane: copy PART out of M and restore its object
+        # M as the lanes copy partitions out of it. Null when M cannot be split.
+        def part_cache_source(m: LLVMModuleRef, layout: PartLayout&) -> PartSource? can[Abort.Panic, Memory.Allocate]:
+            if ElisaLLVMCreatePartitionSource(m) is indexed:
+                functions: mutable darray[ElisaPartitionDefinition] = while function_opt is function |function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m), functions: mutable darray[ElisaPartitionDefinition] = []| -> functions:
+                    functions.push(part_cache_function_definition(function, functions.count, layout))
+                    function_opt <- LLVMGetNextFunction(function)
+                return PartSource{indexed: indexed, globals_of_first: part_cache_global_definitions(m, layout, 0), globals_of_others: part_cache_global_definitions(m, layout, 1), functions: functions}
+            null
+
+        # PART of SOURCE as a module of its own: what part_restrict_module and part_cache_trim
+        # would leave of the module for PART, copied out of it instead of cut down from a whole
+        # copy, so it costs in proportion to the partition. Null when the copy failed.
+        def part_cache_clone(source: PartSource&, layout: PartLayout&, part: i64) -> LLVMModuleRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            functions: mutable darray[ElisaPartitionDefinition] = [(ElisaPartitionDefinition.Define if owner == part else source.functions[position]) for position, owner in layout.owners.enumerate()]
+            # A spare element, as in the lists of globals. The counts leave them out.
+            functions.push(ElisaPartitionDefinition.Declare)
+            globals: void& = (&source.globals_of_first[0]).cast[void&] if part == 0 else (&source.globals_of_others[0]).cast[void&]
+            ElisaLLVMClonePartition(source.indexed, globals, source.globals_of_first.count - 1, (&functions[0]).cast[void&], functions.count - 1)
+
+        # A cached partition's own work, in its lane: copy PART out of SOURCE and restore its object
         # from the cache, or compile it (part_cache_compile_missing). False when a step failed.
         # A hit runs in the lane itself: the lane holds the whole compiler's memory, and
         # forking it for every partition cost more than restoring all the objects.
-        def part_cache_compile(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, part: i64, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def part_cache_compile(machine: void&, source: PartSource&, path: cstr, layout: PartLayout&, part: i64, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             started: PhaseTimer::Span = PhaseTimer::begin_span() can Global{Read,Write}
-            if part_cache_clone(m, layout, part) is partition:
+            if part_cache_clone(source, layout, part) is partition:
                 part_prune_unused_imports(partition)
                 part_cache_trim(partition)
                 entry: darray[u8] = part_cache_entry_path(partition, cache)
@@ -465,27 +483,30 @@ extend Backend:
 
         # One worker lane: take partition numbers from QUEUE until it is empty and compile each
         # (part_cache_compile). False when one of them failed.
-        def part_cache_lane(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, queue: i32, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def part_cache_lane(machine: void&, source: PartSource&, path: cstr, layout: PartLayout&, queue: i32, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             ok: mutable bool = true
             number: mutable darray[u8] = [0]
             while true |ok, number|:
                 break if part_read(queue, &number[0], 1) != 1
-                compiled: bool = (part_cache_compile(machine, m, path, layout, number[0].i64(), pipeline, cache) can Global{Read,Write})
+                compiled: bool = (part_cache_compile(machine, source, path, layout, number[0].i64(), pipeline, cache) can Global{Read,Write})
                 ok <- false if not compiled
             ok
 
         # Runs in the forked root of the worker tree and never returns: give the symbols their
-        # bridge names, start LANES - 1 more lanes, work as one itself, and exit 0 only when
+        # bridge names, index the module, start LANES - 1 more lanes, work as one itself, and exit 0 only when
         # every lane succeeded.
         def part_cache_run_lanes(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, lanes: i64, queue: i32, pipeline: sview, cache: PartObjectCache&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             part_cache_externalize(m, layout)
+            prepared: PartSource? = part_cache_source(m, layout)
+            _exit(1) if prepared == null
+            source: PartSource = get prepared else return
             kids: darray[i32] = for lane in 1..<lanes |kids: mutable darray[i32] = []| -> kids:
                 kid: i32 = fork()
                 if kid == 0:
-                    lane_ok: bool = (part_cache_lane(machine, m, path, layout, queue, pipeline, cache) can Global{Read,Write})
+                    lane_ok: bool = (part_cache_lane(machine, &source, path, layout, queue, pipeline, cache) can Global{Read,Write})
                     _exit(0 if lane_ok else 1)
                 kids.push(kid)
-            ok: mutable bool = (part_cache_lane(machine, m, path, layout, queue, pipeline, cache) can Global{Read,Write})
+            ok: mutable bool = (part_cache_lane(machine, &source, path, layout, queue, pipeline, cache) can Global{Read,Write})
             for kid in kids |ok|:
                 if kid < 0:
                     ok <- false

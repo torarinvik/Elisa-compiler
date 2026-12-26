@@ -28,13 +28,22 @@ enum ElisaPartitionDefinition {
   ElisaPartitionCopy = 3,
 };
 
-/* A new module in MODULE's context holding one partition of MODULE, in MODULE's order and with
- * its names. GLOBALS[i] and FUNCTIONS[i] are an ElisaPartitionDefinition each, for the i-th
+/* A module that partitions are copied out of, with the place of each of its globals and
+ * functions, so that a copy need not walk the module. */
+typedef struct ElisaOpaquePartitionSource *ElisaPartitionSourceRef;
+
+/* MODULE as such a source. It stays valid for as long as MODULE gains and loses no global and no
+ * function. Null when MODULE has aliases or ifuncs, which a partition cannot declare. */
+ElisaPartitionSourceRef ElisaLLVMCreatePartitionSource(LLVMModuleRef module);
+void ElisaLLVMDisposePartitionSource(ElisaPartitionSourceRef source);
+
+/* A new module in the context of SOURCE's module holding one partition of that, in its order and
+ * with its names. GLOBALS[i] and FUNCTIONS[i] are an ElisaPartitionDefinition each, for the i-th
  * global variable and the i-th function; a declaration stays one. It holds what
  * llvm::CloneModule followed by deleting everything unreferenced would, but builds only that.
- * Null when the counts do not match the module's, when the module has aliases or ifuncs, which
- * a partition cannot declare, or when a block address names a function it does not define. */
-LLVMModuleRef ElisaLLVMClonePartition(LLVMModuleRef module, const uint8_t *globals, size_t global_count,
+ * Null when the counts do not match the module's, or when a block address names a function that
+ * the partition does not define. */
+LLVMModuleRef ElisaLLVMClonePartition(ElisaPartitionSourceRef source, const uint8_t *globals, size_t global_count,
                                       const uint8_t *functions, size_t function_count);
 
 /* Writes to DIGEST_HEX (65 bytes: 64 lowercase hex digits and a NUL) the SHA-256 of the
