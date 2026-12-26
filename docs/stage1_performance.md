@@ -454,6 +454,27 @@ footprint, which counts pages that the system has compressed; the resident size 
 In networks, `check_try_fallible` takes 5.7 instead of 19.7 thousand million, and the parser 17.6 instead of 26.3. The messages
 are the same.
 
+### Checks that ask for a place, a name or a protocol
+
+An `error[...]` clause and everything the parser records about it stand at the place of its declaration. The checks of
+error-set wrappers, of ambiguous variants and of a passed on `try` walk the rows of that place, and look for the
+declarations of an error set among the rows of its name. A call of a helper with effects reads the rows of that helper.
+
+The questions about dynamic protocols read `protocol_rows` of the symbol table, the rows that `Ast::is_protocol_row` picks.
+A question that needs another kind of row must add it there. `Ast::dynamic_protocol_shape` takes them in place of all rows
+and answers the same. Type parameters, fields of a structure and an installation's module come from the indexes that hold them.
+
+Checks in one process on a Mac, one run of each compiler:
+
+| Source | Thousand million instructions | Highest footprint |
+|---|---|---|
+| Elisa Learn, networks | 143.2 -> 119.9 | 4.74 -> 4.74 GB |
+| Elisa Learn, predictions | 55.4 -> 42.1 | 1.82 -> 1.82 GB |
+| Elisa Learn, mixtures | 37.9 -> 24.8 | 1.18 -> 1.18 GB |
+| Elisa Learn, credit | 21.9 -> 16.6 | 0.85 -> 0.85 GB |
+| Elisa Distributed, ridge_train | 14.1 -> 9.9 | 0.44 -> 0.44 GB |
+| the compiler | 467.8 -> 455.7 | 18.48 -> 18.49 GB |
+
 ### Parallel per-function checking: inventory and plan
 
 408 `PhaseTimer::minor("sem:...")` passes in `src/semantic/semantic_api.elisa`. Apart from
