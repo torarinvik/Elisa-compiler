@@ -38,13 +38,15 @@ The key is the SHA-256 of two things:
 The rebuild adds a digest of the bootstrap's emitter, which is what a partition passes through
 after its key is taken:
 
-- the passes Elisa adds to LLVM's (`src/backend/llvm_passes`), the set-up of the target machine
-  and the emission (`src/backend/target_machine`), and the bindings and the bridge to LLVM
-  (`src/backend/llvm_c_api`, `src/backend/llvm_c.elisa` and the script that builds the bridge);
-- the definitions elsewhere under `src/backend` that those files use, directly or through each
-  other, such as `strip_function_body`. `stage1_part_cache.py` finds them by name, so a
-  definition that only shares its name with one in use counts too;
-- the standard library, which the passes are written with;
+- the definitions under `src/backend` and in the standard library that the emitter uses, directly
+  or through each other, without their comments. `stage1_part_cache.py` begins at the functions
+  that run once the key is taken and at those that set up the target machine and LLVM's options
+  (`EMITTER_ROOTS`), and follows names: a definition that only shares its name with one in use
+  counts too, which costs misses and never a wrong object. A name that brings in much of the code
+  generator that way is worth changing;
+- the functions of the standard library that the compiler names only in its texts, such as the one
+  that lets a list grow: a program uses them without naming them;
+- the bridge to LLVM (`src/backend/llvm_c_api` and the script that builds it);
 - the LLVM libraries the bootstrap links.
 
 The rest of the bootstrap (its parser, its semantic checks, its code generator, its driver) only

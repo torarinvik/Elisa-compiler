@@ -7,7 +7,8 @@
 The compiler puts its own settings into every partition's key. `recipe` adds what decides how
 the bootstrap compiler in SNAPSHOT (a folder under build/stage1-rebuild) turns a partition's
 bitcode into an object, its emitter: the passes Elisa adds to LLVM's, the set-up of the target
-machine, the LLVM bridge and the LLVM libraries. The rest of the bootstrap, its code generator
+machine, the LLVM bridge and the LLVM libraries. Of the Elisa sources it takes the definitions
+that the emitter uses, without their comments. The rest of the bootstrap, its code generator
 included, only decides the bitcode, which the key holds already, so an edit there keeps every
 entry whose bitcode stays the same.
 """
@@ -21,19 +22,26 @@ import re
 import sys
 import time
 
-# The emitter's own files, relative to a snapshot folder. The passes are written with the
-# standard library, whose meaning is therefore part of theirs.
-EMITTER_SOURCES = (
-    "src/backend/llvm_passes", "src/backend/target_machine", "src/backend/llvm_c_api",
-    "src/backend/llvm_c.elisa", "elisacore_std", "scripts/build_stage1_llvm_bridge.sh")
-# Where the definitions stand that the emitter shares with the code generator.
-SHARED_SOURCES = "src/backend"
+# What the compiler runs of its own to turn a partition into an object once it has the key
+# (part_cache_compile_missing), and before that to set up the target machine and LLVM's options.
+EMITTER_ROOTS = (
+    "run_optimization", "part_drop_imports", "emit_object",
+    "configure_module_target_for_level", "configure_bounded_unroll", "configure_code_layout")
+# Where the definitions stand that these use.
+DEFINING_SOURCES = ("src/backend", "elisacore_std")
+# Files of the emitter that are not written in Elisa.
+EMITTER_FILES = ("src/backend/llvm_c_api", "scripts/build_stage1_llvm_bridge.sh")
+# Where the compiler names a function of the standard library that a program uses without naming
+# it, such as the one that lets a list grow: in a text.
+NAMING_SOURCES = ("src/backend", "src/parser")
+STANDARD_LIBRARY = "elisacore_std"
 DEFINITION = re.compile(
-    r"( *)(?:(?:private|public|inline|ghost|static|mutable|packed|linear|const|global|extern) +)*"
-    r"(?:def|struct|enum|variant|protocol|type|alias|module|const|global|extern) +"
-    r"(?:mutable +)?([A-Za-z_][A-Za-z_0-9]*)")
+    r"^( *)(?:(?:private|public|inline|ghost|static|mutable|packed|linear|const|global|extern) +)*"
+    r"(?:def|struct|enum|variant|protocol|type|alias|(?<!^)module|const|global|extern) +"
+    r"(?:mutable +)?([A-Za-z_][A-Za-z_0-9]*)", re.MULTILINE)
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 NOT_CODE = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*')
+TEXT = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 # A cache entry is `<key>.o`; anything else is a staging file, which a build that was killed
 # can leave behind. One this old belongs to no running build.
 STALE_STAGING_SECONDS = 3600
@@ -53,72 +61,111 @@ def names_in(code: str) -> set[str]:
     return set(NAME.findall(NOT_CODE.sub(" ", code)))
 
 
-def definitions_in(code: str) -> list[tuple[str, str]]:
-    """The name and text of every definition in CODE, however deeply it is nested: the headers
-    it stands under, its attributes and its body. A `module` or `extend` that holds others is
-    only a header, so naming it does not bring in all it holds."""
-    lines = code.split("\n")
-    indents = [len(line) - len(line.lstrip(" ")) if line.strip() else None for line in lines]
-    found = []
-    headers: list[tuple[int, str]] = []
-    for start, line in enumerate(lines):
-        indent = indents[start]
-        if indent is None or line.lstrip().startswith("#"):
-            continue
-        # `static else:` closes a `static if` but means nothing without its condition.
-        continued = line.lstrip().startswith(("static else", "static elif"))
-        headers = [header for header in headers
-                   if header[0] < indent or continued and header[0] == indent]
-        match = DEFINITION.match(line)
-        if match and not line.lstrip().startswith("module "):
-            end = start + 1
-            while end < len(lines) and (indents[end] is None or indents[end] > indent):
-                end += 1
-            first = start
-            while first and lines[first - 1].lstrip().startswith("@"):
-                first -= 1
-            held = [text for _, text in headers] + lines[first:end]
-            found.append((match[2], "\n".join(held)))
-        if line.rstrip().endswith(":"):
-            headers.append((indent, line))
-    return found
+def names_in_texts(code: str) -> set[str]:
+    """Every name in a text that CODE writes between quotes."""
+    return {name for text in TEXT.findall(code) for name in NAME.findall(text)}
 
 
-def shared_definitions(emitter: Iterable[str], shared: Iterable[str]) -> list[str]:
-    """The definitions in the SHARED texts that the EMITTER texts use, directly or through
-    each other. Names decide, so a definition that only shares its name with one in use is
-    taken too: that costs misses, never a wrong object."""
-    by_name: dict[str, list[str]] = {}
-    for code in shared:
-        for name, text in definitions_in(code):
-            by_name.setdefault(name, []).append(text)
-    waiting = {name for code in emitter for name in names_in(code)} & by_name.keys()
-    used: set[str] = set()
+def without_comments(code: str) -> str:
+    """CODE without its comments and without the lines that hold nothing else."""
+    kept = NOT_CODE.sub(lambda found: "" if found[0].startswith("#") else found[0], code)
+    return "\n".join(line.rstrip() for line in kept.split("\n") if line.strip())
+
+
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+class Definitions:
+    """The definitions in the Elisa files FILES, a text for each path, by name. Their texts are
+    cut out only when they are asked for: few of them are."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        self.places: dict[str, list[tuple[int, int]]] = {}
+        self.paths = list(files)
+        self.texts = list(files.values())
+        self.lines: dict[int, list[str]] = {}
+        for number, text in enumerate(self.texts):
+            for match in DEFINITION.finditer(text):
+                self.places.setdefault(match[2], []).append((number, match.start()))
+
+    def names_under(self, source: str) -> set[str]:
+        """The names that a file under the folder SOURCE defines."""
+        return {name for name, places in self.places.items()
+                if any(self.paths[number].startswith(source + "/") for number, _ in places)}
+
+    def named(self, name: str) -> list[str]:
+        """The text of every definition called NAME, however deeply it is nested: the headers it
+        stands under, its attributes and its body. A `module` or `extend` that holds others is
+        only a header, so naming it does not bring in all it holds."""
+        return [self.cut(number, self.texts[number].count("\n", 0, start))
+                for number, start in self.places.get(name, ())]
+
+    def cut(self, number: int, start: int) -> str:
+        """The definition at line START of the text NUMBER."""
+        lines = self.lines.setdefault(number, self.texts[number].split("\n"))
+        indent = indent_of(lines[start])
+        end = start + 1
+        while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > indent):
+            end += 1
+        first = start
+        while first and lines[first - 1].lstrip().startswith("@"):
+            first -= 1
+        return "\n".join(self.headers(lines, start, indent) + lines[first:end])
+
+    @staticmethod
+    def headers(lines: list[str], start: int, indent: int) -> list[str]:
+        """The headers over line START, the outermost first."""
+        found: list[str] = []
+        for line in reversed(lines[:start]):
+            if indent == 0:
+                break
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            # `static else:` closes a `static if` but means nothing without its condition.
+            condition = bool(found) and found[0].lstrip().startswith(("static else", "static elif"))
+            if indent_of(line) < indent or condition and indent_of(line) == indent and line.lstrip().startswith("static "):
+                indent = indent_of(line)
+                found.insert(0, line)
+        return found
+
+
+def used_definitions(definitions: Definitions, roots: Iterable[str]) -> list[str]:
+    """What DEFINITIONS has of ROOTS and of all that these use, directly or through each other.
+    Names decide, so a definition that only shares its name with one in use is taken too: that
+    costs misses, never a wrong object."""
+    waiting = set(roots) & definitions.places.keys()
+    used: dict[str, list[str]] = {}
     while waiting:
         name = waiting.pop()
-        used.add(name)
-        for text in by_name[name]:
-            waiting |= names_in(text) & by_name.keys() - used
-    return [text for name in sorted(used) for text in by_name[name]]
+        used[name] = definitions.named(name)
+        for text in used[name]:
+            waiting.update(other for other in names_in(text) if other in definitions.places and other not in used)
+    return [text for name in sorted(used) for text in used[name]]
+
+
+def emitter_definitions(root: str) -> list[str]:
+    """The definitions that decide what the emitter of the compiler in ROOT does."""
+    files = {path: read(root, path).decode() for source in sorted({*DEFINING_SOURCES, *NAMING_SOURCES})
+             for path in files_under(root, source) if path.endswith(".elisa")}
+    definitions = Definitions({path: text for path, text in files.items() if path.startswith(DEFINING_SOURCES)})
+    in_texts = set().union(*(names_in_texts(text) for path, text in files.items() if path.startswith(NAMING_SOURCES)))
+    return used_definitions(definitions, in_texts & definitions.names_under(STANDARD_LIBRARY) | set(EMITTER_ROOTS))
+
+
+def read(root: str, path: str) -> bytes:
+    with open(os.path.join(root, path), "rb") as stream:
+        return stream.read()
 
 
 def emitter_recipe(snapshot: str) -> str:
     """`emitter <digest>`: the digest of SNAPSHOT's emitter and of its LLVM libraries."""
     digest = hashlib.sha256()
-    own = [path for source in EMITTER_SOURCES for path in files_under(snapshot, source)]
-    texts: dict[str, bytes] = {}
-    for path in own + files_under(snapshot, SHARED_SOURCES):
-        with open(os.path.join(snapshot, path), "rb") as stream:
-            texts[path] = stream.read()
-    for path in own:
-        digest.update(path.encode() + b"\0" + hashlib.sha256(texts[path]).digest())
-    code = {path: text.decode() for path, text in texts.items() if path.endswith(".elisa")}
-    emitter = [text for path, text in code.items() if path in own and path.startswith(SHARED_SOURCES)]
-    shared = [text for path, text in code.items() if path not in own]
-    for text in shared_definitions(emitter, shared):
-        digest.update(hashlib.sha256(text.encode()).digest())
-    with open(os.path.join(snapshot, "bin", "elisac-stage1.provenance.json")) as stream:
-        toolchain = json.load(stream).get("llvm_toolchain", {})
+    for path in (path for source in EMITTER_FILES for path in files_under(snapshot, source)):
+        digest.update(path.encode() + b"\0" + hashlib.sha256(read(snapshot, path)).digest())
+    for text in emitter_definitions(snapshot):
+        digest.update(hashlib.sha256(without_comments(text).encode()).digest())
+    toolchain = json.loads(read(snapshot, "bin/elisac-stage1.provenance.json")).get("llvm_toolchain", {})
     digest.update("\0".join(recorded_file_digests(toolchain)).encode())
     return f"emitter {digest.hexdigest()}"
 

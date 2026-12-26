@@ -22,12 +22,19 @@ class EmitterRecipeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = tempfile.TemporaryDirectory()
         self.snapshot = Path(self.folder.name)
-        write(self.snapshot / "src/backend/target_machine/emit.elisa", "emit")
+        write(self.snapshot / "src/backend/target_machine/emit.elisa", """extend Backend:
+    def run_optimization() -> void:
+        fold()
+
+    def part_of_a_module() -> void:
+        split()
+""")
         write(self.snapshot / "src/backend/llvm_passes/fold.elisa",
               "extend Backend:\n    def fold() -> void:\n        strip_body(\"unused_name\")\n")
+        write(self.snapshot / "src/backend/llvm_c_api/bridge.cpp", "bridge")
         self.write_code_generator()
         write(self.snapshot / "src/semantic/check.elisa", "check")
-        write(self.snapshot / "elisacore_std/runtime.elisa", "runtime")
+        self.write_library()
         write(self.snapshot / "scripts/build_stage1_llvm_bridge.sh", "bridge")
         self.toolchain = {"clang_artifact": {"sha256": "c1"}, "dynamic_libraries": [{"sha256": "l1"}]}
         self.write_provenance()
@@ -53,8 +60,14 @@ class EmitterRecipeTests(unittest.TestCase):
             count(LIMIT)
 
     def emit_field() -> void:
+        call_runtime("list_grow")
         refuse("{message}")
 """)
+
+    def write_library(self, grown: str = "twice()", unused: str = "nothing()", comment: str = "Grow.") -> None:
+        """The code generator names `list_grow` in a text; nothing names `unused`."""
+        write(self.snapshot / "elisacore_std/runtime.elisa",
+              f"# {comment}\ndef list_grow() -> void:\n    {grown}  # {comment}\n\ndef unused() -> void:\n    {unused}\n")
 
     def recipe(self) -> str:
         return stage1_part_cache.emitter_recipe(str(self.snapshot))
@@ -77,28 +90,50 @@ class EmitterRecipeTests(unittest.TestCase):
             self.write_code_generator(**change)
             self.assertNotEqual(before, self.recipe(), change)
 
-    def test_the_passes_of_this_tree_find_what_they_share(self) -> None:
-        own = [path for source in stage1_part_cache.EMITTER_SOURCES
-               for path in stage1_part_cache.files_under(str(ROOT), source)]
-        shared = [path for path in stage1_part_cache.files_under(str(ROOT), "src/backend") if path not in own]
-        found = "\n".join(stage1_part_cache.shared_definitions(
-            [(ROOT / path).read_text() for path in own if path.startswith("src/backend") and path.endswith(".elisa")],
-            [(ROOT / path).read_text() for path in shared if path.endswith(".elisa")]))
-        for used in ("def strip_function_body(", "def sview_to_cstr(", "def add_function_string_attribute("):
-            self.assertIn(used, found)
-        self.assertNotIn("def emit_branch_value(", found)
+    def test_the_emitter_of_this_tree(self) -> None:
+        found = "\n".join(stage1_part_cache.emitter_definitions(str(ROOT)))
+        for used in ("def strip_function_body(", "def sview_to_cstr(", "def add_function_string_attribute(",
+                     "def late_scalar_cleanup(", "def arena_alloc"):
+            self.assertTrue(used in found, used)
+        # The tables of the types belong to the code generator alone.
+        for other in ("def emit_branch_value(", "struct StructTable", "struct EnumTable"):
+            self.assertFalse(other in found, other)
 
-    def test_the_emitter_the_standard_library_and_the_bridge_script_change_it(self) -> None:
-        for path in ("src/backend/target_machine/emit.elisa", "src/backend/llvm_passes/fold.elisa",
-                     "src/backend/llvm_c_api/bridge.cpp", "elisacore_std/runtime.elisa",
-                     "scripts/build_stage1_llvm_bridge.sh"):
+    def test_whoever_sets_llvm_up_is_a_part_of_the_emitter(self) -> None:
+        found = "\n".join(stage1_part_cache.emitter_definitions(str(ROOT)))
+        for path in stage1_part_cache.files_under(str(ROOT), "src/backend"):
+            if not path.endswith(".elisa") or path.endswith("llvm_c.elisa"):
+                continue
+            for line in (ROOT / path).read_text().split("\n"):
+                if "LLVMParseCommandLineOptions(" in line or "LLVMCreateTargetMachine(" in line:
+                    self.assertTrue(line in found, path)
+
+    def test_the_emitter_and_the_bridge_change_it(self) -> None:
+        for path, text in (("src/backend/target_machine/emit.elisa", "def run_optimization() -> void:\n    fold()\n    fold()\n"),
+                           ("src/backend/llvm_passes/fold.elisa", "def fold() -> void:\n    strip_body(\"other\")\n"),
+                           ("src/backend/llvm_c_api/bridge.cpp", "edited"),
+                           ("scripts/build_stage1_llvm_bridge.sh", "edited")):
             before = self.recipe()
-            write(self.snapshot / path, "edited " + path)
+            write(self.snapshot / path, text)
             self.assertNotEqual(before, self.recipe(), path)
 
-    def test_a_new_pass_changes_it(self) -> None:
+    def test_a_library_function_that_only_a_text_names_changes_it(self) -> None:
         before = self.recipe()
-        write(self.snapshot / "src/backend/llvm_passes/new.elisa", "")
+        self.write_library(unused="something()")
+        self.assertEqual(before, self.recipe())
+        self.write_library(grown="thrice()")
+        self.assertNotEqual(before, self.recipe())
+
+    def test_a_comment_keeps_the_recipe(self) -> None:
+        before = self.recipe()
+        self.write_library(comment="Makes room.")
+        self.assertEqual(before, self.recipe())
+
+    def test_a_new_pass_changes_it_where_it_runs(self) -> None:
+        before = self.recipe()
+        write(self.snapshot / "src/backend/llvm_passes/new.elisa", "def new_pass() -> void:\n    pass\n")
+        self.assertEqual(before, self.recipe())
+        write(self.snapshot / "src/backend/llvm_passes/fold.elisa", "def fold() -> void:\n    new_pass()\n")
         self.assertNotEqual(before, self.recipe())
 
     def test_another_llvm_library_changes_it(self) -> None:
