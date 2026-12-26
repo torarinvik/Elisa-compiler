@@ -385,6 +385,11 @@ grep -Eq 'call i64 @B\.__effect__emit__Sink__14__src_[0-9]+__at_[0-9]+\(' "$WORK
     echo "qualified helper selected the wrong module" >&2
     exit 1
 }
+# The helper of the other module has a copy for this handler too, which nothing calls.
+if grep -Eq '^define .*@A\.__effect__emit__Sink' "$WORK/helper_namespace.ll"; then
+    echo "a copy of a helper that nothing calls was generated" >&2
+    exit 1
+fi
 grep -Eq 'call void @__effect__emit__Other__12__src_[0-9]+__at_[0-9]+\(' "$WORK/helper_nested_selection.ll" || {
     echo "nested helper selected the outer handler" >&2
     exit 1

@@ -1,0 +1,239 @@
+"""
+The cache of whole objects. With ELISA_STAGE1_OBJECT_CACHE_DIR naming a folder, an optimising
+compilation takes its object from there where the program's module is the one that an earlier
+object was made of. The program is read, checked and lowered to LLVM's representation each time;
+only LLVM's passes and the code generator are left out.
+
+An entry is found by the SHA-256 of the finished module, before the first pass, together with what
+else decides the object: the settings, the target, LLVM's version and the compiler. What the
+lowering read elsewhere in the program, line numbers and debug information are in the module, so
+nothing has to say which sources an object depends on.
+
+The folder holds the last PLACES objects of each source and target, the one used last first. An
+entry is a file: the digest, a checksum of the object, and the object. A file that was cut short
+or changed counts as absent, and a folder that cannot be written only means misses.
+
+ELISA_STAGE1_OBJECT_CACHE_CHECK=1 makes every object in any case, and refuses the compilation
+where the cache holds another one for the same module.
+"""
+
+static if ELISA_TARGET_OS_POSIX:
+    # The strings `NAME=value` of the environment, a null pointer after the last.
+    extern environ: uintptr
+
+module ObjectCache:
+    public:
+        # What the cache has for one module.
+        struct Entry:
+            # The files it can be in, the one used last first. None where there is no cache.
+            places: darray[darray[u8]]
+            digest: darray[u8]
+            # The object, empty where the cache has none for this module.
+            object: darray[u8]
+            is_compared: bool
+
+        # What there is without a cache.
+        def none() -> Entry can[Memory.Allocate]:
+            Entry{places: [], digest: [], object: [], is_compared: false}
+
+        # What the cache has for MODULE_HANDLE, before its first pass, on MACHINE.
+        def entry_of(module_handle: LLVMModuleRef, machine: void&) -> Entry can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            directory: mutable darray[u8] = []
+            return none() if not env_value("ELISA_STAGE1_OBJECT_CACHE_DIR", &directory)
+            compiler: darray[u8] = compiler_identity()
+            recipe: mutable darray[u8] = settings()
+            return none() if compiler.count == 0 or recipe.count == 0
+            recipe.extend(Backend::machine_text(machine))
+            name: u64 = checksum(recipe, 0)
+            make_directory(directory)
+            places: darray[darray[u8]] = [place_named(directory, name, place) for place in 0..<PLACES]
+            recipe.extend(VERSION)
+            recipe.push(10)
+            recipe.extend(compiler)
+            digest: darray[u8] = Backend::module_digest(module_handle, recipe)
+            object: darray[u8] = object_in(places, digest)
+            setting: mutable darray[u8] = []
+            is_compared: bool = env_value("ELISA_STAGE1_OBJECT_CACHE_CHECK", &setting) and setting.count == 1 and setting[0] == 49
+            report_use(object.count > 0)
+            Entry{places: places, digest: digest, object: object, is_compared: is_compared}
+
+        # Whether ENTRY spares this compilation the passes and the code generator.
+        def spares_work(entry: Entry&) -> bool:
+            entry.object.count > 0 and not entry.is_compared
+
+        # Writes the object of ENTRY to PATH.
+        def write_object(entry: Entry&, path: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            name: darray[u8] = [byte for byte in path if byte != 0]
+            wasm_write_generated_file(name, entry.object)
+
+        # Takes the object that was just made at PATH into the cache. False, after the error,
+        # where the cache has another one for the same module.
+        def keep(entry: Entry&, path: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            return true if entry.places.count == 0 or spares_work(entry)
+            object: darray[u8] = contents_of(path)
+            if entry.object.count > 0:
+                is_same: bool = bytes_view_range(object, 0, object.count) == bytes_view_range(entry.object, 0, entry.object.count)
+                report_difference(path) if not is_same
+                return is_same
+            if object.count > 0:
+                contents: mutable darray[u8] = entry.digest.clone()
+                contents.extend(hexadecimal(checksum(object, 0)))
+                contents.extend(object)
+                temporary: darray[u8] = temporary_name(entry.places)
+                if wasm_write_generated_file(temporary, contents):
+                    place_first(entry.places, temporary, PLACES - 1)
+                else:
+                    name: darray[u8] = terminated(temporary)
+                    name_text: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+                    _ = unlink(name_text)
+            true
+
+    private:
+        # Raise when an entry is written in another form.
+        const VERSION: sview = "elisa-object-cache-1"
+        # An edit and its taking back find their objects, and so do two branches.
+        const PLACES: usize = 4
+        const DIGEST_BYTES: usize = 64
+        const CHECKSUM_BYTES: usize = 16
+
+        # Settings that say where something is read or written or what is reported, and one whose
+        # content is in the module. All others count, those that nobody thought of here too.
+        def names_a_place(name: sview) -> bool:
+            return match name:
+                "ELISA_STAGE1_OUT" | "ELISA_STAGE1_PYMODULE_OUT" | "ELISA_STAGE1_HEADER_OUT": true
+                "ELISA_STAGE1_LINE_MAP" | "ELISA_STAGE1_LAUNCHER" | "ELISA_STAGE1_TIMINGS": true
+                "ELISA_STAGE1_OBJECT_CACHE_DIR" | "ELISA_STAGE1_OBJECT_CACHE_CHECK": true
+                _: false
+
+        # The settings of this compilation, a line each: the variables of the environment whose
+        # names begin with ELISA, where the options of the command line are too. Nothing where
+        # the system does not give them.
+        def settings() -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_POSIX:
+                text: mutable darray[u8] = []
+                position: mutable uintptr = environ
+                while position != 0 |text, position|:
+                    variable: uintptr = word_at(position)
+                    break if variable == 0
+                    line: darray[u8] = line_at(variable)
+                    name_length: usize = for place, byte in line.enumerate() |length: usize = 0| -> length:
+                        break if byte == 61
+                        length <- place + 1
+                    if name_length >= 5 and bytes_view_range(line, 0, 5) == "ELISA" and not names_a_place(bytes_view_range(line, 0, name_length)):
+                        text.extend(line)
+                        text.push(10)
+                    position <- position + 8
+                text
+            static else:
+                []
+
+        def word_at(address: uintptr) -> uintptr can[Unsafe.PointerCast]:
+            word: uintptr& = address.cast[uintptr&] can Unsafe.PointerCast
+            word
+
+        def line_at(address: uintptr) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            text: cstr = address.cast[cstr] can Unsafe.PointerCast
+            [text[place] for place in 0..<text.len]
+
+        # What tells this compiler from every other: its own file and the one that holds LLVM.
+        # Nothing where the system does not say which these are.
+        def compiler_identity() -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            found: NativeArtifactIdentity = ArtifactIdentity::discover()
+            text: mutable darray[u8] = []
+            if found.path_status == ArtifactIdentityStatus::PATHS_AVAILABLE:
+                own_file: darray[u8] = OutputPlace::version_of(found.producer_path)
+                llvm_file: darray[u8] = OutputPlace::version_of(found.loaded_llvm_path)
+                if own_file.count > 0 and llvm_file.count > 0:
+                    text.extend(found.producer_path)
+                    text.push(10)
+                    text.extend(own_file)
+                    text.extend(found.loaded_llvm_path)
+                    text.push(10)
+                    text.extend(llvm_file)
+            text
+
+        def place_named(directory: darray[u8]&, name: u64, place: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            path: mutable darray[u8] = directory.clone()
+            path.push(47)
+            path.extend(hexadecimal(name))
+            path.push(45)
+            path.push(48 + place.u8())
+            path
+
+        # The object for DIGEST in one of PLACES, whose file becomes the first. Empty where none
+        # has it.
+        def object_in(places: darray[darray[u8]]&, digest: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            for place, path in places.enumerate():
+                contents: darray[u8] = contents_of(path)
+                object: darray[u8] = object_of(contents, digest)
+                if object.count > 0:
+                    if place > 0:
+                        temporary: darray[u8] = temporary_name(places)
+                        _ = is_renamed(path, temporary)
+                        place_first(places, temporary, place)
+                    return object
+            []
+
+        # The object in the CONTENTS of an entry, empty where they are not a whole entry for DIGEST.
+        def object_of(contents: darray[u8]&, digest: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            start: usize = DIGEST_BYTES + CHECKSUM_BYTES
+            return [] if contents.count <= start or digest.count != DIGEST_BYTES
+            return [] if bytes_view_range_ref(contents, 0, DIGEST_BYTES) != bytes_view_range_ref(digest, 0, DIGEST_BYTES)
+            expected: darray[u8] = hexadecimal(checksum(contents, start))
+            return [] if bytes_view_range_ref(contents, DIGEST_BYTES, CHECKSUM_BYTES) != bytes_view_range(expected, 0, CHECKSUM_BYTES)
+            [contents[place] for place in start..<contents.count]
+
+        # Moves the file TEMPORARY to the first of PLACES, and those before LAST one place on.
+        def place_first(places: darray[darray[u8]]&, temporary: darray[u8]&, last: usize) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for step in 0..<last:
+                _ = is_renamed(places[last - step - 1], places[last - step])
+            _ = is_renamed(temporary, places[0])
+
+        def is_renamed(source: darray[u8]&, destination: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            source_name: darray[u8] = terminated(source)
+            destination_name: darray[u8] = terminated(destination)
+            source_text: cstr = (&source_name[0]).cast[cstr] can Unsafe.PointerCast
+            destination_text: cstr = (&destination_name[0]).cast[cstr] can Unsafe.PointerCast
+            rename(source_text, destination_text) == 0
+
+        # The name of a file of this process beside PLACES.
+        def temporary_name(places: darray[darray[u8]]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            name: mutable darray[u8] = places[0].clone()
+            name.push(46)
+            append_decimal(name, elisa_stage1_getpid().u32())
+            name
+
+        # PATH may end with a zero byte.
+        def contents_of(path: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name: darray[u8] = terminated(path)
+            name_text: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+            read_file(name_text)
+
+        def terminated(path: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            name: mutable darray[u8] = [byte for byte in path if byte != 0]
+            name.push(0)
+            name
+
+        # The 64-bit FNV-1a sum of BYTES from START on. It finds damage; the digest tells modules apart.
+        def checksum(bytes: darray[u8]&, start: usize) -> u64 can[Abort.Panic]:
+            for place in start..<bytes.count |sum: u64 = 14695981039346656037| -> sum:
+                sum <- (sum ^ bytes[place].u64()) * 1099511628211
+
+        def hexadecimal(value: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            ["0123456789abcdef"[((value >> (60 - 4 * place.u64())) & 15).usize()] for place in 0..<CHECKSUM_BYTES]
+
+        def report_difference(path: darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            message: mutable darray[u8] = []
+            message.extend("error: the object cache has another object than `")
+            message.extend([byte for byte in path if byte != 0])
+            message.extend("` for the same module\n")
+            write_stderr(message)
+
+        # With ELISA_STAGE1_TIMINGS a line says whether the cache had the object.
+        def report_use(is_found: bool) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            setting: mutable darray[u8] = []
+            if env_value("ELISA_STAGE1_TIMINGS", &setting) and setting[0] != 48:
+                outcome: sview = "stage1-object-cache: hit\n" if is_found else "stage1-object-cache: miss\n"
+                message: mutable darray[u8] = []
+                message.extend(outcome)
+                write_stderr(message)

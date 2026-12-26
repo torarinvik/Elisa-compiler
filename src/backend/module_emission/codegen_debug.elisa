@@ -255,11 +255,13 @@ extend Backend:
                 # Normal program emission still gives its private functions internal linkage.
                 linkage_as_program: bool = module_has_main and not force_program
                 source_defines_default_runtime: bool = declarations_define_default_runtime(top)
-                for declaration_index in 0..<top.count |emitted_count, main_ok, module_has_main, dangling, source_defines_default_runtime, fns, structs, m, ctx, builder, file, generics, runtime, template_lines, lemma_names, scoped_marker_index, scoped_marker_index_ready|:
+                helper_places: dict[u64, bool] = places_of_copied_helpers(file)
+                waiting_copies: mutable darray[WaitingCopy] = []
+                for declaration_index in 0..<top.count |waiting_copies, emitted_count, main_ok, module_has_main, dangling, source_defines_default_runtime, fns, structs, m, ctx, builder, file, generics, runtime, template_lines, lemma_names, scoped_marker_index, scoped_marker_index_ready|:
                     declaration: Decl = top[declaration_index]
                     if declaration_is_module(declaration):
                         module_name: sview = module_name_of(declaration)
-                        for nested_decl_index in 0..<declaration_module_count(declaration) |emitted_count, dangling, module_has_main, source_defines_default_runtime, fns, structs, m, ctx, builder, module_name, file, generics, runtime, declaration, template_lines, scoped_marker_index, scoped_marker_index_ready|:
+                        for nested_decl_index in 0..<declaration_module_count(declaration) |waiting_copies, emitted_count, dangling, module_has_main, source_defines_default_runtime, fns, structs, m, ctx, builder, module_name, file, generics, runtime, declaration, template_lines, scoped_marker_index, scoped_marker_index_ready|:
                             nested: Decl = declaration_module_at(declaration, nested_decl_index)
                             # The DEFINITION half of the impl-in-module fix. This walk skips a
                             # nameless declaration exactly as declare_module_functions did, so
@@ -315,6 +317,9 @@ extend Backend:
                             continue if nested_index < 0
                             if runtime_external_only(nested_name) and module_has_main and not source_defines_default_runtime:
                                 strip_function_body(fns.handles[nested_index.usize()])
+                                continue
+                            if is_waiting_copy(nested, nested_name, fns.handles[nested_index.usize()], helper_places):
+                                waiting_copies.push(WaitingCopy{declaration: nested, owner: module_name, handle: fns.handles[nested_index.usize()]})
                                 continue
                             nested_emitted: bool = emit_function_body(nested, module_name, fns.handles[nested_index.usize()], file.error_set_func_lines, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                             emitted_count <- emitted_count + 1 if nested_emitted else emitted_count
@@ -400,6 +405,9 @@ extend Backend:
                     if runtime_external_only(declaration_name) and module_has_main and not source_defines_default_runtime:
                         strip_function_body(fns.handles[handle_index.usize()])
                         continue
+                    if is_waiting_copy(declaration, declaration_name, fns.handles[handle_index.usize()], helper_places):
+                        waiting_copies.push(WaitingCopy{declaration: declaration, owner: "", handle: fns.handles[handle_index.usize()]})
+                        continue
                     emitted: bool = emit_function_body(declaration, "", fns.handles[handle_index.usize()], file.error_set_func_lines, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                     emitted_count <- emitted_count + 1 if emitted else emitted_count
                     strip_function_body(fns.handles[handle_index.usize()]) if not emitted
@@ -409,23 +417,35 @@ extend Backend:
                     set_defined_function_linkage(declaration_name, fns.handles[handle_index.usize()], linkage_as_program and not test_visible, declaration_name == "main" or test_visible, structs) if emitted
                     main_ok <- true if emitted and declaration_name == "main"
                 annotation_args: darray[sview]& = &file.annotation_args
+                # A copy that is called may call others and need instances, and an instance may call copies.
+                declined_copies: mutable darray[WaitingCopy] = []
                 drained: mutable usize = 0
-                while drained < generics.pending_bases.count |drained, generics, fns, structs, runtime, m, ctx, builder, emitted_count, dangling, module_has_main, force_program, annotation_args|:
-                    if (emit_instantiation_body(drained, generics, fns, structs, runtime, m, ctx, builder, force_program, annotation_args) can Global{Read,Write}):
-                        emitted_count <- emitted_count + 1
-                    else:
-                        if drained < generics.pending_handles.count:
-                            declined_handle: LLVMValueRef = generics.pending_handles[drained]
-                            strip_function_body(declined_handle)
-                            note_dangling_decline(generics.pending_bases[drained], declined_handle, module_has_main, dangling)
-                        # Report it, exactly as the top-level path above does. A declined
-                        # INSTANTIATION was stripped SILENTLY: its declaration survives, so the
-                        # program fails at LINK with an undefined symbol while the DROP CENSUS
-                        # shows nothing. That blind spot let a bad `submit` change look like a
-                        # census win (see 7bb32a3) — the count improved while the object stopped
-                        # linking. The census must see every function that fails to emit.
-                        record_declined_function(generics.pending_bases[drained], m, ctx)
-                    drained <- drained + 1
+                while true |waiting_copies, declined_copies, drained, generics, fns, structs, runtime, m, ctx, builder, emitted_count, dangling, module_has_main, force_program, annotation_args|:
+                    while drained < generics.pending_bases.count |drained, generics, fns, structs, runtime, m, ctx, builder, emitted_count, dangling, module_has_main, force_program, annotation_args|:
+                        if (emit_instantiation_body(drained, generics, fns, structs, runtime, m, ctx, builder, force_program, annotation_args) can Global{Read,Write}):
+                            emitted_count <- emitted_count + 1
+                        else:
+                            if drained < generics.pending_handles.count:
+                                declined_handle: LLVMValueRef = generics.pending_handles[drained]
+                                strip_function_body(declined_handle)
+                                note_dangling_decline(generics.pending_bases[drained], declined_handle, module_has_main, dangling)
+                            # Report it, exactly as the top-level path above does. A declined
+                            # INSTANTIATION was stripped SILENTLY: its declaration survives, so the
+                            # program fails at LINK with an undefined symbol while the DROP CENSUS
+                            # shows nothing. That blind spot let a bad `submit` change look like a
+                            # census win (see 7bb32a3) — the count improved while the object stopped
+                            # linking. The census must see every function that fails to emit.
+                            record_declined_function(generics.pending_bases[drained], m, ctx)
+                        drained <- drained + 1
+                    waiting_count: usize = waiting_copies.count
+                    waiting_copies <- emit_called_copies(waiting_copies, declined_copies, file, linkage_as_program, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    emitted_count <- emitted_count + (waiting_count - waiting_copies.count).i64()
+                    break if waiting_copies.count == waiting_count
+                emitted_count <- emitted_count - declined_copies.count.i64()
+                for copy in declined_copies |dangling|:
+                    note_dangling_decline(function_name_of(copy.declaration), copy.handle, module_has_main, dangling)
+                for copy in waiting_copies:
+                    strip_function_body(copy.handle)
                 # Python-module wrappers are emitted AFTER ordinary bodies.  This lets us verify
                 # that a target survived lowering before publishing its stable native symbol,
                 # while still allowing the metadata declaration to appear before the function in
