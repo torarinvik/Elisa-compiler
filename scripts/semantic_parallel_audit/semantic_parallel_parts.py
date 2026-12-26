@@ -49,7 +49,7 @@ REBUILT = {
 # Functions that only a fork runs, to fill for itself what checks between its beginning and its place
 # note. They drop the diagnostics of these checks, so what a check reads of earlier ones decides
 # nothing.
-QUIET = {"note_facts_for_effects"}
+QUIET = {"note_facts_for_effects", "note_facts_for_ownership"}
 
 # What a working field holds beside its rows: results that a check notes in it for later ones.
 NOTED_IN_WORKING_FIELDS = ("received", "literals", "local_names", "threaded_assignments", "zipped_sources", "narrowed_names")

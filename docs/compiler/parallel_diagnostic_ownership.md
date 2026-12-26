@@ -101,6 +101,8 @@ which `exchange_effect_facts` (`src/semantic/semantic_api/forked_effects.elisa`)
 directions. It needs notes that two checks further on make, the types that calls are given and how an
 assignment to a reference is meant. The fork makes them for itself (`note_facts_for_effects`) and
 drops what these checks report; the parent reports it at their own places.
+The part of ownership does the same with the checks of casts and of references
+(`note_facts_for_ownership`), and so begins with the first parts too.
 
 A part does not see what happened after its fork. Where that could matter the parent throws the
 result away and runs the part in place, on the table that a serial run has:
