@@ -322,4 +322,31 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     0
 PROGRAM
 
+# Whether a program has such places at all is asked of every function, each read as its own module
+# sees it: the member of an implementation may use the private fields of its module. The library of
+# the other programs has such a place, so that the search ends before it comes to theirs.
+: > "$work/prelude"
+runs private_field_of_implementation <<'PROGRAM'
+include "std:operators.elisa"
+
+module Sealed:
+    public:
+        struct Word:
+            private:
+                value: u64
+
+        impl Shr for Word:
+            def __rshift__(self: Word, count: u64) -> Word:
+                Word{value: self.value >> (count & 63)}
+
+        def word(value: u64) -> Word:
+            Word{value: value}
+
+        def shown(word: Word) -> u64:
+            word.value
+
+def main() -> i32 can[Abort.Panic]:
+    0 if Sealed::shown(Sealed::word(80) >> 3) == 10 else 1
+PROGRAM
+
 echo "$SMOKE OK"

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run one command in an owned process group with a wall-clock deadline.
 
+What the command started stops with it, in whatever process group or session it runs.
+
 `--say-after SECONDS MESSAGE` prints MESSAGE when the command still runs after that time and lets it go on.
 """
 from __future__ import annotations
@@ -25,6 +27,37 @@ def _group_exists(process_group: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _descendants(roots: set[int]) -> set[int]:
+    """The processes that ROOTS started, directly or through others, and the members of the groups
+    that they lead."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return set()
+    rows = [tuple(int(number) for number in line.split()) for line in listed.splitlines()]
+    found = set(roots)
+    grown = True
+    while grown:
+        new = {pid for pid, parent, group in rows if (parent in found or group in found) and pid not in found}
+        found |= new
+        grown = bool(new)
+    return found - roots
+
+
+def _kill_descendants(process: subprocess.Popen[bytes]) -> None:
+    """Kill what PROCESS started while it still stands, so that nothing has lost its parent yet. Another
+    look finds what started during the first."""
+    for _ in range(3):
+        running = _descendants({process.pid})
+        if not running:
+            return
+        for pid in running:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
 
 def _terminate_group(process: subprocess.Popen[bytes], grace_seconds: float = 1.0) -> None:
@@ -108,6 +141,12 @@ def run(
         return_code = _wait_and_say(process, deadline, say_after)
     except subprocess.TimeoutExpired:
         try:
+            # It starts nothing more while the others are looked for.
+            os.killpg(process.pid, signal.SIGSTOP)
+        except (ProcessLookupError, PermissionError):
+            pass
+        _kill_descendants(process)
+        try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
@@ -132,7 +171,7 @@ def run(
         process.wait()
         print(
             f"run_with_timeout: deadline exceeded ({timeout_seconds:g}s); "
-            f"terminated owned process group {process.pid}",
+            f"terminated owned process group {process.pid} and what it started",
             file=sys.stderr,
         )
         return 124
