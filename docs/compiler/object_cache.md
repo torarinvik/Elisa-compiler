@@ -17,7 +17,9 @@ an object (`-emit obj`, `-emit exe`, `-emit pymodule-so`):
    and keeps it.
 
 The check still decides whether there is an output. Programs and Python modules are linked each
-time. Link-time optimisation, text and bitcode do not use the cache.
+time. For a Python module the folder also keeps the object of the C code between Python and the
+module, which clang makes. Its digest covers that code after the preprocessor, and so all that
+Python's headers and the system's say, with clang's version and the flags. Link-time optimisation, text and bitcode do not use the cache.
 
 A build tool that puts the folder beside its other products removes it with them. Removing it only
 costs time.
