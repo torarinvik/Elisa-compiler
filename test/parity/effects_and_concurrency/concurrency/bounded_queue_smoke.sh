@@ -20,6 +20,9 @@ for level in -O0 -O2; do
     elisa_run_timeout 60 "$WORK/checks" || status=$?
     [[ $status == 0 ]] || fail "check $status does not hold at $level"
 done
+printf 'include "std:bounded_queues.elisa"\n\ndef main() -> i32:\n    0\n' >"$WORK/alone.elisa"
+"$STAGE1" -emit obj -O0 -o "$WORK/alone.o" "$WORK/alone.elisa" >"$WORK/said" 2>&1 \
+    || fail "the queues do not compile on their own: $(cat "$WORK/said")"
 for triple in aarch64-unknown-linux-gnu x86_64-unknown-freebsd aarch64-apple-macosx13.0 x86_64-w64-windows-gnu; do
     "$STAGE1" -emit obj -O2 -target-triple "$triple" -o "$WORK/$triple.o" "$SOURCE" >"$WORK/said" 2>&1 \
         || fail "$triple did not compile: $(cat "$WORK/said")"
