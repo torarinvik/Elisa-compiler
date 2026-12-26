@@ -17,7 +17,7 @@ extend Semantic:
                             continue if source == target
                             sets: CHVCarriedSets = chv_carried_through(called.rows, target, source, called.given, carried, summary, reference_sites, table)
                             form: CHVEscapeForm = CHVEscapeForm.LentToCall if chv_any_views_storage(called.rows, target, source, summary) else CHVEscapeForm.GivenToCall
-                            chv_store_through_call(called.given, target, source, sets, form, carried, summary, table)
+                            chv_store_through_call(called.given, target, source, sets, form, carried, summary, reference_sites, table)
                     if any name in called.rows where sts_stores_view(summary, name, CHV_BEHIND, CHV_BEHIND):
                         for target in 0..<called.given.count |carried, reference_sites|:
                             for source in 0..<called.given.count |carried, reference_sites|:
@@ -40,12 +40,19 @@ extend Semantic:
                             lent: Ast::Expr = chv_lent(called.given[source])
                             sets: CHVCarriedSets = chv_given(lent, carried, summary, reference_sites, table)
                             is_viewable: bool = chv_owns_elements(chv_carried_type(lent, carried, table), table)
-                            chv_store_through_call(called.given, target, source, chv_view_of(sets) if is_viewable else sets, CHVEscapeForm.LentToCall if is_viewable else CHVEscapeForm.GivenToCall, carried, summary, table)
+                            chv_store_through_call(called.given, target, source, chv_view_of(sets) if is_viewable else sets, CHVEscapeForm.LentToCall if is_viewable else CHVEscapeForm.GivenToCall, carried, summary, reference_sites, table)
+
+        # Whether VALUE is of a type that surely holds neither a view nor a reference. A generic function
+        # may store views in a list of any type, and a list of numbers takes none.
+        def chv_holds_none(value: Ast::Expr, carried: CHVCarriedViews&, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                type_id: u32 = chv_carried_type(chv_lent(value), carried, table).type_id
+                type_id != 0 and bam_type_is_proven_reference_free_cached(type_id, reference_sites, table)
 
         # Adds SETS, which a call puts in the argument TARGET of the argument SOURCE among GIVEN.
-        def chv_store_through_call(given: darray[Ast::Expr]&, target: usize, source: usize, sets: CHVCarriedSets, form: CHVEscapeForm, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, table: SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if chv_holds_no_view(sets)
+        def chv_store_through_call(given: darray[Ast::Expr]&, target: usize, source: usize, sets: CHVCarriedSets, form: CHVEscapeForm, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return if chv_holds_no_view(sets) or chv_holds_none(given[target], carried, reference_sites, table)
                 places: darray[usize] = chv_places(given[target], carried, summary, table)
                 row: usize = chv_starting_row(given[target], carried)
                 stored_in: darray[usize] = places if places.count > 0 or row == carried.names.count else chv_places_of_name(row, carried)
@@ -395,7 +402,7 @@ extend Semantic:
                 CHVCarriedSets{views: 0 if holds_none else own, storage: CHV_OWN_STORAGE if is_copy else storage}
 
         # Follows the views of CARRIER until no name holds more of them.
-        def chv_followed(carrier: CHVCarrier&, globals: darray[CHVKeptGlobal]&, holders: CHVHolders&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> CHVCarriedViews:
+        def chv_followed(carrier: CHVCarrier&, types: darray[CHVDeclaredType]&, globals: darray[CHVKeptGlobal]&, holders: CHVHolders&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> CHVCarriedViews:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 returned: CHVWrittenType = CHVWrittenType{type_id: annotation_type_id(carrier.return_type, table), module: carrier.module}
                 carried: mutable CHVCarriedViews = CHVCarriedViews{module: carrier.module, parameters: carrier.parameters.count, returned_type: returned}
@@ -404,6 +411,10 @@ extend Semantic:
                     sets: CHVCarriedSets = chv_parameter_sets(parameter, position, declared, reference_sites, table)
                     row: usize = chv_bind(parameter.name, sets, chv_placed(declared, carrier.module, table), carried)
                     carried.names[row].is_kept <- chv_parameter_keeps_reference(parameter, carrier.module, holders, table)
+                    written: (position: Ast::Pos, module: sview, found: bool) = function_type_written(parameter.type_expression, carrier.module, types, table)
+                    no_names: darray[sview @source] @source = []
+                    no_body: darray[Ast::Stmt] @source = []
+                    carried.names[row].function <- Ast::Expr.Lambda(no_names, no_body, written.position) if written.found
                     carried.names[row].is_framed <- not type_marker_present_here(parameter.type_expression, TokenKind.Ampersand) and not type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
                 chv_bind_behind(carrier.parameters, carrier.module, holders, carried, table)
                 for kept in globals |carried|:
@@ -443,18 +454,21 @@ extend Semantic:
                 summary.views.pairs <- summary.views.pairs.put(key, true)
                 true
 
-        # Adds to SUMMARY what each function of DECLARATIONS stores and returns of the views it is
+        # Adds to SUMMARY what each function of FILE stores and returns of the views it is
         # given. Returns the views of their own storage that they leave with their callers. Rows only
         # grow, and there are finitely many; a function is followed again only where one that it calls
         # has a new row.
-        def chv_add_view_rows(declarations: darray[Ast::Decl] @source, templates: darray[Ast::EnumAnnotation]&, holders: CHVHolders&, summary: mutable StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> darray[CHVEscape]:
+        def chv_add_view_rows(file: Ast::File&, templates: darray[Ast::EnumAnnotation]&, holders: CHVHolders&, summary: mutable StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> darray[CHVEscape]:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 globals: mutable darray[CHVKeptGlobal] = []
-                chv_collect_kept_globals(declarations, "", holders, globals, table)
+                chv_collect_kept_globals(file.top_decls, "", holders, globals, table)
                 carriers: mutable darray[CHVCarrier] = []
-                chv_collect_carriers(declarations, "", carriers, summary, table)
-                for carrier in carriers |summary|:
+                chv_collect_carriers(file.top_decls, "", carriers, summary, table)
+                sources: SignatureSources = signature_sources(file, table)
+                summarize_foreign_functions(file.top_decls, "", file, sources, summary, table)
+                for carrier in carriers |summary, table|:
                     chv_note_unthreaded(carrier, summary)
+                    summarize_function_parameters(carrier.parameters, carrier.module, file, sources, summary, table)
                 findings: mutable darray[CHVFindings] = [CHVFindings{} for _ in carriers]
                 changed: mutable dict[u64, bool] = {}
                 first: mutable bool = true
@@ -464,7 +478,7 @@ extend Semantic:
                     for index in 0..<carriers.count |changed, findings, summary, reference_sites, table|:
                         calls_changed: bool = any called in findings[index].called where (get before[called] else false)
                         continue if not first and not calls_changed
-                        carried: CHVCarriedViews = chv_followed(&carriers[index], globals, holders, summary, reference_sites, table)
+                        carried: CHVCarriedViews = chv_followed(&carriers[index], sources.types, globals, holders, summary, reference_sites, table)
                         added: mutable bool = chv_add_returned_rows(&carriers[index], carried, summary)
                         for position in 0..<carried.parameters |added, summary|:
                             added <- chv_add_rows(&carriers[index], position, carried.names[position].sets, summary) or added if carried.names[position].is_kept
