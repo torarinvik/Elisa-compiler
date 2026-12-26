@@ -31,6 +31,21 @@ def line_end() -> sview:
 The bootstrap compiler wants a `return` in each branch there. A bare `static:` block runs at compile
 time and gives no value.
 
+Any other block that is a value may end in a `static if` as well: an arm of a `match` or `catch`, a
+branch of an `if`, and a block on the right of `=` or `<-`. Its value is the last one of the branch
+that the target takes. Where the target takes none, the block has no value and the program is
+refused, as it is where such an arm ends in an assignment, a declaration or a loop:
+
+```elisa
+page: i64 = match kind:
+    1:
+        static if ELISA_TARGET_OS_WASM:
+            65536
+        static else:
+            4096
+    _: 0
+```
+
 This infers the returned value, not the signature's return type. Functions with
 no return annotation or `-> void` retain statement semantics. Non-final
 expressions, loop bodies, and generic scoped/deferred blocks are not implicit
