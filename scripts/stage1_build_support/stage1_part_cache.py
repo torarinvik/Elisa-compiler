@@ -29,6 +29,9 @@ EMITTER_ROOTS = (
     "configure_module_target_for_level", "configure_bounded_unroll", "configure_code_layout")
 # Where the definitions stand that these use.
 DEFINING_SOURCES = ("src/backend", "elisacore_std")
+# Where the compiler's own program begins: what it does not include is no part of the compiler.
+PROGRAM = "src/driver/elisac.elisa"
+INCLUDE = re.compile(r'^\s*include\s+"([^"]+)"', re.MULTILINE)
 # Files of the emitter that are not written in Elisa.
 EMITTER_FILES = ("src/backend/llvm_c_api", "scripts/build_stage1_llvm_bridge.sh")
 # Where the compiler names a function of the standard library that a program uses without naming
@@ -144,10 +147,27 @@ def used_definitions(definitions: Definitions, roots: Iterable[str]) -> list[str
     return [text for name in sorted(used) for text in used[name]]
 
 
+def program_files(root: str) -> dict[str, str]:
+    """The Elisa files that the compiler in ROOT is made of, in order: PROGRAM and what it includes,
+    directly or through other files. A file beside them, such as a new one of the standard library
+    that the compiler does not use, is not among them."""
+    waiting = [PROGRAM]
+    files: dict[str, str] = {}
+    while waiting:
+        path = waiting.pop()
+        if path in files:
+            continue
+        files[path] = read(root, path).decode()
+        for name in INCLUDE.findall(files[path]):
+            library = name.removeprefix("std:")
+            waiting.append(os.path.join(STANDARD_LIBRARY, library) if library != name
+                           else os.path.normpath(os.path.join(os.path.dirname(path), name)))
+    return dict(sorted(files.items()))
+
+
 def emitter_definitions(root: str) -> list[str]:
     """The definitions that decide what the emitter of the compiler in ROOT does."""
-    files = {path: read(root, path).decode() for source in sorted({*DEFINING_SOURCES, *NAMING_SOURCES})
-             for path in files_under(root, source) if path.endswith(".elisa")}
+    files = {path: text for path, text in program_files(root).items() if path.startswith((*DEFINING_SOURCES, *NAMING_SOURCES))}
     definitions = Definitions({path: text for path, text in files.items() if path.startswith(DEFINING_SOURCES)})
     in_texts = set().union(*(names_in_texts(text) for path, text in files.items() if path.startswith(NAMING_SOURCES)))
     return used_definitions(definitions, in_texts & definitions.names_under(STANDARD_LIBRARY) | set(EMITTER_ROOTS))

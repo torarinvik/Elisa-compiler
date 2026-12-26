@@ -32,6 +32,7 @@ class EmitterRecipeTests(unittest.TestCase):
         write(self.snapshot / "src/backend/llvm_passes/fold.elisa",
               "extend Backend:\n    def fold() -> void:\n        strip_body(\"unused_name\")\n")
         write(self.snapshot / "src/backend/llvm_c_api/bridge.cpp", "bridge")
+        self.write_driver()
         self.write_code_generator()
         write(self.snapshot / "src/semantic/check.elisa", "check")
         self.write_library()
@@ -41,6 +42,12 @@ class EmitterRecipeTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.folder.cleanup()
+
+    def write_driver(self, *others: str) -> None:
+        """The program's first file, which includes the others."""
+        names = ("std:runtime", "../backend/target_machine/emit", "../backend/llvm_passes/fold",
+                 "../backend/expressions/fields", "../semantic/check", *others)
+        write(self.snapshot / "src/driver/elisac.elisa", "".join(f'include "{name}.elisa"\n' for name in names))
 
     def write_provenance(self) -> None:
         write(self.snapshot / "bin/elisac-stage1.provenance.json", json.dumps({"llvm_toolchain": self.toolchain}))
@@ -82,6 +89,7 @@ class EmitterRecipeTests(unittest.TestCase):
         self.write_code_generator(message="the record has no such field")
         self.assertEqual(before, self.recipe())
         write(self.snapshot / "src/backend/expressions/new.elisa", "def emit_other() -> void:\n    pass\n")
+        self.write_driver("../backend/expressions/new")
         self.assertEqual(before, self.recipe())
 
     def test_what_a_pass_uses_of_the_code_generator_changes_the_recipe(self) -> None:
@@ -124,6 +132,20 @@ class EmitterRecipeTests(unittest.TestCase):
         self.write_library(grown="thrice()")
         self.assertNotEqual(before, self.recipe())
 
+    def test_a_library_file_that_the_compiler_does_not_include_keeps_the_recipe(self) -> None:
+        before = self.recipe()
+        write(self.snapshot / "elisacore_std/queues.elisa", "def list_grow() -> void:\n    wait()\n")
+        self.assertEqual(before, self.recipe())
+        self.write_driver("std:queues")
+        self.assertNotEqual(before, self.recipe())
+
+    def test_the_program_is_what_the_driver_includes(self) -> None:
+        write(self.snapshot / "src/semantic/check.elisa", 'include "./rules/one.elisa"\n')
+        write(self.snapshot / "src/semantic/rules/one.elisa", 'include "../check.elisa"\n')
+        files = stage1_part_cache.program_files(str(self.snapshot))
+        self.assertIn("src/semantic/rules/one.elisa", files)
+        self.assertIn("elisacore_std/runtime.elisa", files)
+
     def test_a_comment_keeps_the_recipe(self) -> None:
         before = self.recipe()
         self.write_library(comment="Makes room.")
@@ -132,6 +154,7 @@ class EmitterRecipeTests(unittest.TestCase):
     def test_a_new_pass_changes_it_where_it_runs(self) -> None:
         before = self.recipe()
         write(self.snapshot / "src/backend/llvm_passes/new.elisa", "def new_pass() -> void:\n    pass\n")
+        self.write_driver("../backend/llvm_passes/new")
         self.assertEqual(before, self.recipe())
         write(self.snapshot / "src/backend/llvm_passes/fold.elisa", "def fold() -> void:\n    new_pass()\n")
         self.assertNotEqual(before, self.recipe())
