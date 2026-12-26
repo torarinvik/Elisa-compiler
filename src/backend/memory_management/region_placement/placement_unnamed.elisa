@@ -1,4 +1,4 @@
-# Storage that only a call leads to, such as what C code keeps at an address.
+# Storage that only a call or a cast leads to, such as what C code keeps at an address.
 #
 # `state_at(address)` gives a reference that comes from none of its arguments, so nothing in the
 # caller says how long the storage behind it lasts. It does outlast the caller. What a body
@@ -11,10 +11,10 @@
 
 extend Backend:
     private:
-        const PLACEMENT_STORAGE_UNNAMED: sview = "this value is stored where only a call leads, and would be freed when this function returns: keep the place in a field annotated with the region of its holder, as in `state: State @memory`, or build the value in a region of the caller, as in `value: T @r` in a function with the region parameter `[@r]`"
+        const PLACEMENT_STORAGE_UNNAMED: sview = "this value is stored where only a call or a cast leads, and would be freed when this function returns: keep the place in a field annotated with the region of its holder, as in `state: State @memory`, or build the value in a region of the caller, as in `value: T @r` in a function with the region parameter `[@r]`"
 
         # In a contract row, the source that is storage the function allocates itself, and the
-        # sink that is a place only a call leads to.
+        # sink that is a place without a name.
         const PLACEMENT_ALLOCATED: i64 = -2
         const PLACEMENT_UNNAMED: i64 = -2
 
@@ -26,6 +26,19 @@ extend Backend:
             placement_require_contract(row * 2, fns, structs, generics)
             not (any kept in placement_contract_rows(row * 2, structs) where kept.sink == -1)
 
+        # Whether the function with KEY gives storage that it allocates in the region for its result.
+        def placement_gives_allocated(key: usize, structs: StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            any kept in placement_contract_rows(key, structs) where kept.source == PLACEMENT_ALLOCATED
+
+        # What CALL gives where it allocates nothing for its caller: `opened(settings.clone())` gives
+        # an owner, and the copy is in it only where `opened` keeps its argument. The value belongs
+        # wherever the rest of the statement does.
+        def placement_given_by_call(call: Expr, walk: mutable PlacementWalk&) -> usize can[Abort.Panic, Memory.Allocate]:
+            given: usize = placement_intern(PlacementNode{kind: PlacementKind.Local, offset: growth_call_offset(call), line: walk.line, depth: walk.depth, ambient: walk.ambient}, &walk.graph)
+            statement: usize = placement_fresh(walk)
+            walk.graph.edges.push(PlacementEdge{source: statement, target: given, is_empty: true})
+            given
+
         def placement_contract_rows(key: usize, structs: StructTable&) -> darray[PlacementContract] can[Abort.Panic, Memory.Allocate]:
             rows: mutable darray[PlacementContract] = []
             row: mutable i64 = structs.memory.placement.heads[key]
@@ -34,15 +47,17 @@ extend Backend:
                 row <- structs.memory.placement.contracts[row.usize()].next
             rows
 
-        # Whether the program has such a function. Without one no body needs its values followed
-        # to places without a name.
+        # Whether the program has such a function, or one that makes a reference out of an address.
+        # Without either no body needs its values followed to places without a name.
         def placement_program_has_unnamed(fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if structs.memory.placement.unnamed == UnnamedPlaces.Unknown:
                 structs.memory.placement.unnamed <- UnnamedPlaces.Absent
-                for row in 0..<fns.names.count |fns, structs, generics|:
-                    if placement_gives_unnamed(row, fns, structs, generics):
+                keys: darray[usize] = [...[row * 2 for row in 0..<fns.names.count], ...[slot * 2 + 1 for slot in 0..<generics.names.count]]
+                for key in keys |fns, structs, generics|:
+                    placement_require_contract(key, fns, structs, generics)
+                    if key % 2 == 0 and placement_gives_unnamed(key / 2, fns, structs, generics):
                         structs.memory.placement.unnamed <- UnnamedPlaces.Present
-                        break
+                    break if structs.memory.placement.unnamed == UnnamedPlaces.Present
             structs.memory.placement.unnamed == UnnamedPlaces.Present
 
         # Whether NODE is storage that a value of this body allocates: a literal, a copy, the
@@ -54,32 +69,55 @@ extend Backend:
             for node in nodes |graph|:
                 graph.nodes[node].allocates <- true
 
+        # Whether NODE is built in a region that this body opens before a literal takes that over, and
+        # the region is itself among what is KEPT, as in `settled(Holder{memory: move memory, ...})`.
+        def placement_goes_with_region(node: usize, kept: darray[bool]&, graph: PlacementGraph&) -> bool can[Abort.Panic]:
+            opened: i64 = graph.nodes[node].ambient
+            opened >= 0 and kept[opened.usize()] and graph.nodes[node].made <= graph.nodes[opened.usize()].last_taken
+
         # Give each value that is left in a place without a name that place as its home, unless
         # it belongs in the region of something else. What the caller gets as well has no region
         # that is right for both.
-        def placement_find_unnamed(solution: mutable PlacementSolution&, sinks: darray[usize]&, kept: darray[bool]&) -> void can[Abort.Panic, Memory.Allocate]:
-            node_count: usize = solution.graph.nodes.count
-            for row in 0..<sinks.count |solution, sinks, kept, node_count|:
-                continue if solution.graph.nodes[sinks[row]].kind != PlacementKind.Lent
-                for node in 0..<node_count |solution, sinks, kept, row, node_count|:
-                    continue if not kept[row * node_count + node] or not placement_allocates(node, &solution.graph)
+        def placement_find_unnamed(solution: mutable PlacementSolution&, sinks: darray[usize]&) -> void can[Abort.Panic, Memory.Allocate]:
+            for sink in sinks |solution|:
+                continue if solution.graph.nodes[sink].kind != PlacementKind.Lent
+                kept: darray[bool] = placement_kept_by(sink, false, &solution.graph)
+                for node in 0..<solution.graph.nodes.count |solution, sink, kept|:
+                    continue if not kept[node] or not placement_allocates(node, &solution.graph)
                     homes: darray[usize] = [placed.home for placed in solution.homes if placed.node == node]
                     if homes.count == 0:
-                        solution.homes.push(PlacementHome{node: node, home: sinks[row]})
+                        continue if placement_goes_with_region(node, kept, &solution.graph)
+                        solution.homes.push(PlacementHome{node: node, home: sink})
                     elif solution.graph.nodes[homes[0]].kind == PlacementKind.Result:
                         solution.refusals.push(PlacementRefusal{line: solution.graph.nodes[node].line, reason: PLACEMENT_STORAGE_UNNAMED})
 
+        # Whether a value of this type is a region or a reference to one.
+        def placement_is_region(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            behind: ValueType = placement_type_behind(value_type, structs)
+            behind.kind == TypeKind.Arena or (behind.kind == TypeKind.Struct and behind.bits.usize() < structs.records.names.count and structs.records.names[behind.bits.usize()] == "Arena")
+
+        # For each node whether what it allocates is in the result.
+        def placement_returned(graph: PlacementGraph&) -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+            for node in 0..<graph.nodes.count:
+                return placement_kept_by(node, false, graph) if graph.nodes[node].kind == PlacementKind.Result
+            [false for _ in graph.nodes]
+
         # Tell the callers of the function with KEY which parameters it leaves in a place without
-        # a name, and whether its result is storage that it allocates.
-        def placement_record_unnamed(key: usize, solution: PlacementSolution&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+        # a name, and whether its result is storage that it allocates. A function that is given a
+        # region itself, which only those of the standard library can be, takes from it the storage
+        # that it finds under an address.
+        def placement_record_unnamed(key: usize, solution: PlacementSolution&, parameters: darray[PlacementParameter]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
             graph: PlacementGraph& = &solution.graph
-            for sink in 0..<graph.nodes.count |key, graph, structs|:
-                continue if graph.nodes[sink].kind != PlacementKind.Lent
-                kept: darray[bool] = placement_kept_by(sink, graph)
+            has_region: bool = any parameter in parameters where placement_is_region(parameter.value_type, structs)
+            for sink in 0..<graph.nodes.count |key, graph, has_region, structs|:
+                continue if has_region or graph.nodes[sink].kind != PlacementKind.Lent
+                structs.memory.placement.unnamed <- UnnamedPlaces.Present
+                kept: darray[bool] = placement_kept_by(sink, false, graph)
                 for node in 0..<graph.nodes.count |key, graph, kept, structs|:
                     continue if not kept[node] or graph.nodes[node].kind != PlacementKind.Parameter
                     placement_add_contract(key, PlacementContract{source: graph.nodes[node].parameter, source_region: "", sink: PLACEMENT_UNNAMED, sink_region: "", next: -1}, structs)
-            if any placed in solution.homes where graph.nodes[placed.home].kind == PlacementKind.Result and graph.nodes[placed.node].allocates:
+            returned: darray[bool] = placement_returned(graph)
+            if has_region or (any placed in solution.homes where graph.nodes[placed.home].kind == PlacementKind.Result and graph.nodes[placed.node].allocates and returned[placed.node]):
                 placement_add_contract(key, PlacementContract{source: PLACEMENT_ALLOCATED, source_region: "", sink: -1, sink_region: "", next: -1}, structs)
 
         # Whether the region that values are built in now is freed or emptied by someone who does

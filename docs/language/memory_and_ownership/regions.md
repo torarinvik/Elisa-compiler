@@ -247,13 +247,18 @@ holder: mutable Holder& = holder_at(address)
 holder.values <- [1, 2, 3]                    # refused for `holder_at(address).values`
 ```
 
-Without a holder, a place that only a call leads to says nothing about its region. A
+Without a holder, a place that only a call or a cast leads to says nothing about its region. A
 function that allocates a value and leaves it there would free it when it returns, so the
-store is refused, also when another function does the storing:
+store is refused, also when another function does the storing, generic or not:
 
 ```
 row_at(address).items <- [1, 2, 3]            # refused
+address.cast[mutable Row&][0] <- made_row()   # refused, for an address that is a number or from `malloc`
+settled[Row](made_row())                      # refused where `settled` leaves its argument at an address
 ```
+
+A holder that lies wholly in its own region may be left at any address. One that keeps a list of the
+caller without a copy may not.
 
 Mark the field with the region of its holder (`row: Row @memory`), or build the value in a
 region of the caller:
