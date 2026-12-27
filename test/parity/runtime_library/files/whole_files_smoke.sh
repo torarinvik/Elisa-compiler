@@ -44,6 +44,7 @@ ended 0 created two first; holds two first; permits two -rw-------
 ended $TAKEN created two second; holds two first
 # A link stays, and leads to the new file. One that leads nowhere is left alone.
 ln -s ../one inner/link; ln -s nowhere lost
+ended 0 replaced_unconfirmed one soon; holds one soon; permits one -rw-r--r--
 ended 0 replaced inner/link fourth; holds one fourth; [[ -L inner/link && ! -L one ]] || fail "a link was replaced"
 for command in replaced created; do
     wanted=$UNWRITTEN; [[ $command == created ]] && wanted=$TAKEN
@@ -52,7 +53,7 @@ for command in replaced created; do
     ended $UNWRITTEN $command absent/file text
 done
 mkfifo pipe
-ended $UNWRITTEN replaced pipe text; [[ -p pipe ]] || fail "a pipe was replaced"
+ended $UNWRITTEN replaced_unconfirmed pipe text; ended $UNWRITTEN replaced pipe text; [[ -p pipe ]] || fail "a pipe was replaced"
 
 ended 0 read one 6; [[ "$(cat "$WORK/said")" == "6 664" ]] || fail "fourth was read as $(cat "$WORK/said")"
 ended $TOO_LONG read one 5

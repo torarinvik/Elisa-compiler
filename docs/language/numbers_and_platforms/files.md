@@ -27,6 +27,10 @@ def started() -> void error[WholeFileError] can[Blocking.IO, Memory{Allocate,Rel
   the file keeps the permissions of the earlier one; a new file is for its owner alone (384).
   Where the path is a symbolic link, the file that it leads to is replaced and the link stays; a
   link that leads nowhere is refused. So are directories, devices and pipes.
+- `replaced_unconfirmed(path, content, mode)` does the same without waiting for the drive, which
+  takes most of the time for a small file. Running programs find the old content or all of the
+  new one, but a power cut may damage the file. It is for files that can be made again, such as
+  those of a cache.
 - `created(path, content, mode)` writes a file only where nothing has its name, not even a link,
   and raises `Taken` otherwise. Of several programs that create the same file one does. It needs
   a file system with hard links.
