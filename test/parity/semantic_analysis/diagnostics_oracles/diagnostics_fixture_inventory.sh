@@ -312,6 +312,7 @@ NAMES=(
     operators/indexing_and_slicing/text_branch_index_store
     collections/array_literals/empty_literal_view_field
     collections/array_literals/array_length_not_constant
+    declarations/destructured_names/destructured_nested_shadow
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -622,6 +623,7 @@ EXPECTS=(
     'cannot assign to read-only view index result'
     'empty list literal requires an expected array or darray type'
     "array size must be a compile-time integer"
+    "declares a new local that shadows the outer local"
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"

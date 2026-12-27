@@ -31,6 +31,9 @@ Choose what you meant:
 - To make a new local with the same name, write its type: `total: i64 = 2`. A typed
   declaration always shadows, and may even have a different type from the outer name.
 
+It is the same for each name that a line declares together: `low, high = (item, item + 1)` in a loop
+with `low` and `high` as accumulators is an error, and `low, high <- (item, item + 1)` updates them.
+
 The same holds for parameters: `value = 5` in a nested block of a function with a `value`
 parameter is an error, and `value: i64 = 5` shadows it on purpose.
 
