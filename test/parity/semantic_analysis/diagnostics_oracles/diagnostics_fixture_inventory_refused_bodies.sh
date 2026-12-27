@@ -22,6 +22,7 @@ NAMES+=(
     collections/dicts_and_sets/dict_index_assign_of_lists
     collections/constant_texts/text_pieces
     types/literals/literals_beside_typed_numbers
+    collections/darrays/added_texts
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -44,4 +45,5 @@ EXPECTS+=(
     'a dict stores a value under a key with `put(key, value)`'
     'f-string interpolation expects a string-like value (sview/dstr/cstr), got bool'
     'argument 1 to "first" expects view[usize], got view[i32]'
+    'darray push expects u8, got static u8&'
 )
