@@ -17,8 +17,9 @@
 #   2. every accepted/*.elisa is accepted and writes a non-empty object;
 #   3. self_containing_struct.elisa is reported: the search for arrays inside a returned
 #      struct must end in a struct that contains itself;
-#   4. accepted/caller_region.elisa, whose functions build arrays in the region their caller
-#      passes in, reads them back unharmed at -O0 and -O2 after freed memory was used again.
+#   4. accepted/caller_region.elisa and accepted/made_in_the_store.elisa, whose functions build
+#      values in the region their caller passes in, read them back unharmed at -O0 and -O2 after
+#      freed memory was used again.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -62,14 +63,16 @@ outcome="$(compile "$FIXTURES/self_containing_struct.elisa")"
 [[ "$outcome" == rejected ]] && grep -q 'struct "Link" cannot contain "Link" by value' "$work/errors" \
     || { fail "self_containing_struct.elisa is not reported"; head -3 "$work/errors"; }
 
-for level in 0 2; do
-    program="$work/caller_region.O$level"
-    if ! bash "$ROOT/scripts/elisac_stage1.sh" -emit exe "-O$level" -o "$program" "$FIXTURES/accepted/caller_region.elisa" > "$work/run.log" 2>&1; then
-        fail "caller_region.elisa: does not build at -O$level"; grep -v 'warning:' "$work/run.log" | head -3
-        continue
-    fi
-    "$program"; status=$?
-    [[ $status -eq 0 ]] || fail "caller_region.elisa: exit $status at -O$level"
+for name in caller_region made_in_the_store; do
+    for level in 0 2; do
+        program="$work/$name.O$level"
+        if ! bash "$ROOT/scripts/elisac_stage1.sh" -emit exe "-O$level" -o "$program" "$FIXTURES/accepted/$name.elisa" > "$work/run.log" 2>&1; then
+            fail "$name.elisa: does not build at -O$level"; grep -v 'warning:' "$work/run.log" | head -3
+            continue
+        fi
+        "$program"; status=$?
+        [[ $status -eq 0 ]] || fail "$name.elisa: exit $status at -O$level"
+    done
 done
 
 if [[ $failed -ne 0 ]]; then

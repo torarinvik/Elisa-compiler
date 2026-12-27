@@ -9,10 +9,14 @@ positions supply one:
 - a binding, typed or inferred: `xs: darray[i64] = [x for x in 0..<n]`;
 - an assignment: `xs <- [x for x in 0..<n]`;
 - a struct field: `Holder{items: [x for x in 0..<n]}`;
+- an element or a field of a reference parameter: `rows[0] <- [1, 2]` or `holder.items <- [1, 2]`,
+  where the caller's `rows` or `holder` keeps it. It is built in the region that the caller keeps
+  that parameter in, and so is a clone or a call result stored there;
 - the body of a function whose return type is a container, or whose body already allocates
   (the compiler wraps such bodies in an automatic region);
 - anything inside a `region NAME(...):` block (see [regions](regions.md));
-- the argument of `xs.push(...)`, which is built in the region of `xs`;
+- the argument of `xs.push(...)`, which is built in the region of `xs`, also where `xs` is a
+  reference parameter;
 - an argument of a call whose parameter is written as a `darray`, `dict` or `set`:
   `total([1, 2, 3])`. It is built in the region of the function that the call is written in, or,
   if the callee hands it on in its result or stores it, where that result or owner lives. A
@@ -40,6 +44,10 @@ For a comprehension, that covers:
 - the receiver of a field or method access.
 
 A literal can also become a fixed `array[T, N]`, which needs no region.
+
+What the storing statement makes is what goes to the caller's region. An array that a local of the
+function already names, one made inside a `region` block, and a call result that may look at a local
+stay where they are, and storing one in a reference parameter is refused.
 
 ## Fix
 
