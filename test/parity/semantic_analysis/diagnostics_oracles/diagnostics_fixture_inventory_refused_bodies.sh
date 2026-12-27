@@ -25,6 +25,7 @@ NAMES+=(
     collections/darrays/added_texts
     types/referenced_optionals/looked_up_values
     ownership/value_threading/value_block_changes_by_methods
+    regions/region_parameters/growth_through_elements
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -50,4 +51,5 @@ EXPECTS+=(
     'darray push expects u8, got static u8&'
     'variable "found" expects usize?, got usize&?'
     'value block may not mutate the outer binding "counter" through a call'
+    'value in region "<inferred>" is stored into longer-lived region "<region of rows>"'
 )
