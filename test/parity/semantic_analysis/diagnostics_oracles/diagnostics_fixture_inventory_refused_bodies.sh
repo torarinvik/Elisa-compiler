@@ -27,6 +27,7 @@ NAMES+=(
     ownership/value_threading/value_block_changes_by_methods
     regions/region_parameters/growth_through_elements
     regions/region_parameters/pushed_literals
+    error_handling/catch_and_propagation/catch_of_a_choice
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -54,4 +55,5 @@ EXPECTS+=(
     'value block may not mutate the outer binding "counter" through a call'
     'value in region "<inferred>" is stored into longer-lived region "<region of rows>"'
     'darray push allocates into function-scoped region "brief" while growing "rows"'
+    'could not tell which errors the call of this `catch` may raise'
 )
