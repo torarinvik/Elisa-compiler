@@ -311,6 +311,7 @@ NAMES=(
     functions/qualified_calls/number_for_address
     operators/indexing_and_slicing/text_branch_index_store
     collections/array_literals/empty_literal_view_field
+    collections/array_literals/array_length_not_constant
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -620,6 +621,7 @@ EXPECTS=(
     'argument 1 to "fill" expects mutable void&, got uintptr'
     'cannot assign to read-only view index result'
     'empty list literal requires an expected array or darray type'
+    "array size must be a compile-time integer"
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"

@@ -1,0 +1,131 @@
+# The types and values that stand inside a type annotation: the elements of `darray[Missing]`,
+# whose names have to be known, and the length of a fixed-size array, which has to be known when
+# the program is compiled.
+#
+#     words: array[i64, _] = [1, 5]      # array size must be a compile-time integer
+
+extend Semantic:
+    private:
+        # ELEMENT type names inside a structured annotation — `darray[mysterytype]`,
+        # `dict[k, mysterytype]`, `(a, mysterytype)`, `mysterytype?`, `mysterytype&` —
+        # which `bare_type_name` cannot see (it returns "" for non-bare exprs). The
+        # ROOT row is never flagged here (a bare `x: mysterytype` is owned by
+        # check_type_annotation — no double report). Covers statement AND
+        # parameter positions (param payload lists read correctly since stage0
+        # da3fb1c6 fixed brace-grower region inference).
+        def check_annotation_element_types(type_expression: Ast::Expr, line: u32, owner_line: u32, owner_offset: u32, allow_self: bool, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                no_siblings: darray[sview] = []
+                table <- check_annotation_element_types_with(type_expression, line, owner_line, owner_offset, no_siblings, allow_self, "", file, table) can Global{Read,Write}
+
+
+        # Parameter positions pass the SIBLING parameter names: `i: IndexOf[xs]` uses
+        # `xs` (a sibling param) as a VALUE argument to a dependent refinement, and
+        # `SlotIndex[cap128]` uses a declared const — neither is a type name. A type given
+        # another number of arguments than it declares is refused for that alone, as Stage0
+        # does, so its arguments are not also reported as unknown types.
+        def check_annotation_element_types_with(type_expression: Ast::Expr, line: u32, owner_line: u32, owner_offset: u32, sibling_params: darray[sview]&, allow_self: bool, current_module: sview, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                count_mark: usize = table.diagnostics.count
+                table <- check_type_argument_counts(type_expression, owner_line, owner_offset, current_module, file, table)
+                counts_differ: bool = table.diagnostics.count > count_mark
+                table.diagnostics <- table.diagnostics.truncate(count_mark)
+                return if counts_differ
+                type_id: u32 = annotation_type_id(type_expression, table) can Global{Read,Write}
+                table <- check_interned_elements(type_id, type_expression, line, 0, owner_line, owner_offset, sibling_params, allow_self, file, table)
+
+
+        # Whether NAME is a VALUE in scope (a declared const, or a sibling parameter) —
+        # legal as a value-form type argument, never an unknown TYPE.
+        def type_arg_is_value_name(name: sview, sibling_params: darray[sview]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if any sibling in sibling_params where sibling == name
+                symbol_lookup: Semantic::Symbol? = find_symbol(table, name)
+                if symbol_lookup is symbol:
+                    return symbol.kind == SymbolKind.Const
+                return false
+
+        # A STATE argument rather than a type. A typestate struct's first argument names one
+        # of its declared states. stage0 also pre-registers the typestate tags `Local`/
+        # `Frozen`/`Joinable`/`Pending`/`Held` as representation-less builtin types
+        # (analyzer_builtins.go), so a tag passed to a generic struct resolves: `Guard[Held]`,
+        # `Thread[void, Joinable]`. stage0 instantiates such a phantom (`%Guard__Held`) and
+        # refuses only a FIELD that must lower the tag, which instantiate_generic_struct
+        # declines here too. A tag with nothing to parameterize (`x: Held`, `Frozen?`) stays
+        # unknown - stage0 rejects those as well - and any other name is still checked:
+        # `Guard[Missing]` is an unknown type in both compilers.
+        def is_protocol_state_argument(type_id: u32, element_position: u32, name: sview, file: Ast::File&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                head: sview = interned_name(type_id, table)
+                return true if element_position == 0 and any typestate_name in table.typestate_struct_names where typestate_name == head
+                return is_builtin_type_name(name) and (head in {"Thread", "Task", "MutexGuard"} or unknown_type_is_registered(head, file, table))
+
+        # Recursively flag unresolved Named ELEMENT rows of an interned type. Depth-
+        # bounded defensively (interned rows are acyclic by construction).
+        # The Pos of the identifier NAME inside a type annotation (`darray[mysterytype]`):
+        # the interned-element walk reports by NAME, and stage0 spans the spelling.
+        def type_ident_pos_in(annotation: Ast::Expr, name: sview, line: u32) -> Ast::Pos:
+            can Abort.Panic:
+                match annotation:
+                    Expr.Ident(tip_name, tip_pos):
+                        return tip_pos if tip_name == name else Ast::pos_at_line(line)
+                    Expr.Index(tip_object, tip_argument, tip_index_pos):
+                        tip_found: Ast::Pos = type_ident_pos_in(tip_argument, name, line)
+                        return tip_found if tip_found.end_column != 0 else type_ident_pos_in(tip_object, name, line)
+                    Expr.IndexN(tip_n_object, tip_n_arguments, tip_n_pos):
+                        for tip_n_argument in tip_n_arguments |name, line|:
+                            tip_n_found: Ast::Pos = type_ident_pos_in(tip_n_argument, name, line)
+                            return tip_n_found if tip_n_found.end_column != 0
+                        return type_ident_pos_in(tip_n_object, name, line)
+                    Expr.Unary(tip_u_op, tip_operand, tip_u_pos):
+                        return type_ident_pos_in(tip_operand, name, line)
+                    Expr.Paren(tip_inner, tip_paren_pos):
+                        return type_ident_pos_in(tip_inner, name, line)
+                    _:
+                        return Ast::pos_at_line(line)
+
+
+        def check_interned_elements(type_id: u32, annotation: Ast::Expr, line: u32, depth: u32, owner_line: u32, owner_offset: u32, sibling_params: darray[sview]&, allow_self: bool, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if type_id == 0 or depth > 16
+                element_count: u32 = interned_elem_count(type_id, table)
+                while element_position < element_count |element_position: u32 = 0, table|:
+                    element_id: u32 = interned_elem(type_id, element_position, table)
+                    element_name: sview = interned_name(element_id, table) if interned_kind(element_id, table) == SemTypeKind.Named else ""
+                    flagged: bool = element_name != "" and unknown_type_is_unresolved(element_name, file, owner_line, owner_offset, table) and not (allow_self and element_name == "Self") and not type_arg_is_value_name(element_name, sibling_params, table) and not is_protocol_state_argument(type_id, element_position, element_name, file, table) and not annotation_spells_module_qualified(annotation, element_name, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnknownTypeName, name: element_name, pos: type_ident_pos_in(annotation, element_name, line), line: line, expected: "", actual: ""}) if flagged
+                    table <- check_interned_elements(element_id, annotation, line, depth + 1, owner_line, owner_offset, sibling_params, allow_self, file, table)
+                    element_position <- element_position + 1
+
+        # What the fixed-size array TYPE_EXPRESSION gives as its length, absent for any other type.
+        # `T[N]` with a named T may also be a generic type given N, so the element tells them apart.
+        def written_array_size(type_expression: Ast::Expr) -> Ast::Expr:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.IndexN(head, arguments, _) if arguments.count == 2 and bare_type_name(head) == "array": arguments[1]
+                    Expr.Index(element, size, _) if fixed_array_scalar_element(bare_type_name(element)) or bare_type_name(element) == "sview" or element is Expr.Tuple(_, _): size
+                    Expr.Paren(inner, _): written_array_size(inner)
+                    Expr.Unary(_, operand, _): written_array_size(operand)
+                    _: Ast::Expr.Absent
+
+        # Refuses the fixed-size array TYPE_EXPRESSION where its length is `_` or uses one of LOCALS,
+        # a value that the function has only while it runs.
+        def check_array_size(type_expression: Ast::Expr, locals: darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                size: Ast::Expr = written_array_size(type_expression)
+                return if not is_size_of_a_run(size, locals, table)
+                position: Ast::Pos = Ast::expr_pos(size)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RuntimeArraySize, name: "", pos: position, line: position.line, expected: "", actual: ""})
+
+        # Whether SIZE leaves the length open or takes it from one of LOCALS. A length names
+        # constants only, so a local of the same name as a constant does not count.
+        def is_size_of_a_run(size: Ast::Expr, locals: darray[sview]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match size:
+                    Expr.Ident(name, _):
+                        no_locals: darray[sview] = []
+                        name == "_" or ((any local in locals where local == name) and not type_arg_is_value_name(name, no_locals, table))
+                    Expr.Binary(left, _, right, _): is_size_of_a_run(left, locals, table) or is_size_of_a_run(right, locals, table)
+                    Expr.Unary(_, operand, _): is_size_of_a_run(operand, locals, table)
+                    Expr.Paren(inner, _): is_size_of_a_run(inner, locals, table)
+                    _: false

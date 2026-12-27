@@ -6,6 +6,16 @@ element to read. Its two fields `count` and `len` both read that length, as a `u
 the same through a reference to the array, and nothing is loaded from the array to answer
 them.
 
+The length is written out: a number, a constant, or arithmetic on them. A parameter or a local of
+the running program is no length, and neither is `_`, which does not ask for the length to be
+counted from the value. Both are refused at the length:
+
+```
+array size must be a compile-time integer
+```
+
+The two fields of an array of nine numbers:
+
 ```elisa
 def lengths(values: u32[9]&) -> usize:
     values.count + values.len
