@@ -44,6 +44,9 @@ expect_refusal parameters_of_the_function 'export func "add_numbers" and its tar
 expect_refusal result_of_the_function 'export func "counted_items" and its target "counted" differ in the type they return'
 expect_refusal result_of_another_kind 'export func "add_numbers" and its target "Sums::add" differ in the type they return'
 expect_refusal result_of_another_struct 'export func "measure" and its target "measured" differ in the type they return'
+expect_refusal result_that_may_be_null 'export func "found_letter" and its target "found" differ in the type they return'
+expect_refusal result_that_is_left_out 'export func "found_letter" and its target "found" differ in the type they return'
+expect_refusal parameter_that_is_written 'export func "cleared_numbers" and its target "cleared" differ in the type of parameter 1'
 expect_refusal of_a_function_that_raises 'export func "counted_items" cannot call "counted", which may raise an error'
 expect_refusal parameter_named_like_a_keyword '`error` is a reserved keyword and cannot be used as a name'
 for accepted in "$SIGNATURES"/*.accepted.elisa; do

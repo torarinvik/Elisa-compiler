@@ -16,6 +16,11 @@ export fn sum_values(values: view[f32]) -> f32 = total
 export fn scale_values(values: mutable view[f32], factor: f32) -> void = scale
 ```
 
+The implementation gets what C passes, as it is. `= total(values)` with the parameters of the export
+means the same as `= total`. Anything else behind the name, such as `= total(values) + 1.0` or another
+argument, is refused: write a function that does it, and export that one. The types have to be the
+same, including `mutable` and `?`, because C relies on what the header says.
+
 Compile the object and its header, then link the object with the runtime:
 
 ```sh

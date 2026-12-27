@@ -285,18 +285,9 @@ extend Parser:
                 param_start: u32 = parser.extern_params.count.u32()
                 parser <- parser.scan_extern_params(arity, variadic) can Global{Read,Write} if has_params
                 parser <- parser.apply_extern_bounds(name, param_start, arity, token.line, token.start) if has_params and name != ""
-                misplaced_export_offset: usize = parser.export_signature_misplaced_offset() if is_export_signature and has_params else 0
-                if misplaced_export_offset > 0:
-                    parser.position <- parser.position + misplaced_export_offset - 1
-                    parser <- parser.recover_export_target_after_misplaced_token()
-                    return (Ast::Decl.Invalid)
-                # `export fn f(n: i64) i64 = impl` (no arrow) would otherwise silently export
-                # a void function whose callers read garbage, and `export fn f()m() -> i64 = g`
-                # a void one whose body returns a value. Stage0 expects `=` at the identifier.
-                if is_export_signature and has_params and parser.peek() == TokenKind.Ident:
-                    parser, _ <- parser.expect(TokenKind.Assign)
-                    parser <- parser.skip_extern_line_remainder()
-                    return (Ast::Decl.Invalid)
+                if is_export_signature and has_params:
+                    rebind is_whole: bool, parser = parser.reads_export_line_end(param_start.usize()) can Global{Read,Write}
+                    return (Ast::Decl.Invalid) if not is_whole
                 parser <- parser.reject_extern_return_positional_tuple_type()
                 extern_return_type: mutable sview = parser.extern_return_type_head()
                 # Keep the arrow in place for the remaining header scanners.
@@ -430,39 +421,57 @@ extend Parser:
 
 
 
-        # stage0 parses `export fn NAME(PARAMS) [-> T] = TARGET` strictly and reports
-        # `expected =, got X` for a `: T` return spelling, an `@word(...)` decorator after
-        # the return type, or a body colon after it. Returns 1 + the cursor offset of that
-        # token, or 0 when the signature is in shape (any other malformation is reported
-        # where it was before).
-        def export_signature_misplaced_offset(parser: Parser&) -> usize:
+        # The result of an `export fn`: `-> TYPE`, which takes the permissions behind it along, then the region that it lies in and
+        # the errors that the function may raise.
+        def read_export_result(parser: lmut Parser) -> void:
+            can Global{Read,Write}:
+                parser, _ <- parser.advance()
+                previous_type_context: bool = parser.in_type_annotation
+                parser.in_type_annotation <- true
+                parser, _ <- parser.expression()
+                parser.in_type_annotation <- previous_type_context
+                if parser.peek() == TokenKind.At:
+                    parser, _ <- parser.advance()
+                    parser, _ <- parser.expect(TokenKind.Ident)
+                if parser.peek() == TokenKind.Error:
+                    parser, _ <- parser.advance()
+                    parser, _ <- parser.expect(TokenKind.LBracket)
+                    parser <- parser.skip_bracketed_group()
+
+
+
+        # What follows the parameters of `export fn NAME(PARAMS)` is `[-> TYPE] = TARGET[TYPES]` and the end of the line. A line that
+        # ends before the `=` only declares the function. Reports the first token that does not fit, as Stage0 does. Where all of it
+        # fits, the parser goes back to where it was, because the scanners of the header read the line too.
+        def reads_export_line_end(parser: lmut Parser, first_parameter: usize) -> bool:
+            can Global{Read,Write}:
+                saved_position: usize = parser.position
+                errors_before: usize = parser.errors.count
+                parser <- parser.read_export_result() if parser.peek() == TokenKind.Arrow
+                line_end: TokenKind = parser.peek()
+                has_target: bool = line_end != TokenKind.Newline and line_end != TokenKind.Eof and line_end != TokenKind.Dedent
+                parser <- parser.read_export_target(first_parameter) if has_target and parser.errors.count == errors_before
+                is_whole: bool = parser.errors.count == errors_before
+                parser.position <- saved_position if is_whole
+                is_whole
+
+
+
+        # Whether the target of an export is followed by just the names of its parameters, `= joined(left, right)`. That says no
+        # more than `= joined`: the target gets what C passes on.
+        def repeats_export_parameters(parser: Parser&, first_parameter: usize) -> bool:
             can Abort.Panic:
-                return 1 if parser.peek() == TokenKind.Colon
-                return 0 if parser.peek() != TokenKind.Arrow
-                machine over parser.position:
-                    state Scan(index: usize)
-                    start Scan(1)
-
-                    Scan(index), _ if parser.peek_at(index) == TokenKind.Newline or parser.peek_at(index) == TokenKind.Eof or parser.peek_at(index) == TokenKind.Assign:
-                        return 0
-
-                    Scan(index), _ if parser.peek_at(index) == TokenKind.At and parser.peek_at(index + 2) == TokenKind.LParen:
-                        return index + 1
-
-                    # A body colon (`export fn f(...) -> T:` written like a `def`).
-                    Scan(index), _ if parser.peek_at(index) == TokenKind.Colon and (parser.peek_at(index + 1) == TokenKind.Newline or parser.peek_at(index + 1) == TokenKind.Eof):
-                        return index + 1
-
-                    Scan(index), _:
-                        -> Scan(index + 1)
+                count: usize = parser.extern_params.count - first_parameter
+                return parser.peek_at(1) == TokenKind.RParen if count == 0
+                all place in 0..<count where parser.header_token_text(2 * place + 1) == parser.extern_params[first_parameter + place].name and parser.peek_at(2 * place + 2) == (TokenKind.Comma if place + 1 < count else TokenKind.RParen)
 
 
 
-        # stage0's recovery from a misplaced token where `export fn`'s `=` belongs: the token
-        # is reported and consumed as the `=`, the next token is read as the target name, then
-        # its `::` segments and `[...]` type arguments, and anything else left on the line is
-        # `expected newline, got X`, left in place for the top level to report token by token.
-        def recover_export_target_after_misplaced_token(parser: lmut Parser) -> void:
+        # `= TARGET[TYPES]` of an `export fn`. As in Stage0, a wrong token is reported and consumed as
+        # the `=`, the next token is read as the target name, then its `::` segments and `[...]` type
+        # arguments, and anything else left on the line is `expected newline, got X`, left in place
+        # for the top level to report token by token.
+        def read_export_target(parser: lmut Parser, first_parameter: usize) -> void:
             parser, _ <- parser.expect(TokenKind.Assign)
             parser, _ <- parser.expect(TokenKind.Ident)
             while parser.peek() == TokenKind.Scope |parser|:
@@ -471,8 +480,16 @@ extend Parser:
             if parser.peek() == TokenKind.LBracket:
                 parser, _ <- parser.advance()
                 parser <- parser.skip_bracketed_group()
+            has_arguments: bool = parser.peek() == TokenKind.LParen
+            arguments_token: Token = parser.cursor()
+            if has_arguments and parser.repeats_export_parameters(first_parameter):
+                parser.position <- parser.position + 2 * (parser.extern_params.count - first_parameter) + (2 if parser.extern_params.count == first_parameter else 1)
             line_end: TokenKind = parser.peek()
             return if line_end == TokenKind.Newline or line_end == TokenKind.Eof or line_end == TokenKind.Dedent
+            if has_arguments:
+                parser <- parser.error_removed(arguments_token, "an export hands its parameters on as they are; write a function that does the rest, and export that one")
+                parser <- parser.skip_extern_line_remainder()
+                return
             leftover_token: Token = parser.cursor()
             parser <- parser.error_expected(TokenKind.Newline, leftover_token)
 
