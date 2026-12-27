@@ -18,7 +18,7 @@ Much of the "retain and reuse" half is already built:
 | Arena reuse | Region cache: up to 128 parked regions (`REGION_CACHE_MAX_ENTRIES`), probed on `new_region`. Added because 15.5% of -O2 compile CPU was mmap/munmap. |
 | Large-object release | Regions above 1 MiB (`REGION_CACHE_MAX_SLOTS`) are not parked in the small cache; a separate reserve cache takes them only when barely used. Otherwise unmapped immediately. |
 | Fresh-memory zeroing | Parking `memset`s the used bytes so reuse matches kernel-zeroed mmap. **This is a real cost on every park** — measure it. |
-| Locking | One global cache lock (no-op on single-threaded targets). Not per-thread. |
+| Locking | The hint about reclaimed memory and a small cache of lightly used blocks are split into 64 lanes. A thread uses the lane that its stack picks, each with a lock of its own. Only the shared cache for other blocks has one lock for all (no-ops on single-threaded targets). |
 
 So the immediate-free escape for very large objects already exists by size threshold.
 

@@ -1,70 +1,174 @@
 struct ArenaRegionCache:
     slot: mutable heap Region&?
-    # Number of regions currently parked on `slot` (bounded by REGION_CACHE_MAX_ENTRIES).
+    # Number of regions currently parked on `slot`, which has a fixed bound.
     # Keep the historical field name because it is part of the runtime interface layout.
     reclaimed_spans: mutable usize
 
 global mutable __elisa_region_cache: ArenaRegionCache = ArenaRegionCache{slot: null, reclaimed_spans: 0}
 
-# A single best-effort reclaimed-span hint. The key prevents a hint belonging to a freed or
+# A best-effort reclaimed-span hint. The key prevents a hint belonging to a freed or
 # unrelated arena from suppressing a valid allocation. Keeping this separate from Arena avoids
 # changing the public carrier layout consumed by the stage0 runtime interface.
 struct ArenaFreeHint:
     owner: mutable uintptr
     region: mutable heap Region&?
 
-global mutable __elisa_free_hint: ArenaFreeHint = ArenaFreeHint{owner: 0.uintptr(), region: null}
+# What the threads of one lane share (see arena_lane_of): one hint, and blocks for further arenas.
+# The lane of a hint is that of its owner's address, and an arena mostly lies on the stack of the
+# thread that allocates in it.
+#
+# FAST_OWNER is an advisory owner tag for the hint. The common no-hint/mismatched-owner path reads
+# this scalar without taking the lock; a matching tag is always rechecked under the lock before
+# the region pointer is read. Relaxed ordering is enough for this filter: stale mismatches only
+# miss the fast path, while the lock synchronizes access to the hint itself.
+#
+# REST_OF_LINES keeps the next lane off the cache lines of this one, on Apple's processors too.
+struct ArenaLane:
+    fast_owner: mutable AtomicCell[uintptr]
+    hint: mutable ArenaFreeHint
+    blocks: mutable ArenaRegionCache
+    rest_of_lines: mutable uintptr[27]
 
-# Atomic advisory owner tag for the free hint. The common no-hint/mismatched-owner path reads
-# this scalar without contending on the shared cache lock; a matching tag is always rechecked
-# under that lock before the region pointer is read. Relaxed ordering is enough for this filter:
-# stale mismatches only miss the fast path, while the lock synchronizes access to the hint itself.
-# It stays outside Arena to preserve its ABI.
-global mutable __elisa_free_hint_owner_cell: AtomicCell[uintptr] = zeroed
+global mutable __elisa_arena_lanes: ArenaLane[ARENA_LANES] = zeroed
 
 @internal
-def arena_free_hint_fast_owner() -> uintptr:
+def arena_free_hint_fast_owner(lane: usize) -> uintptr:
     result: mutable uintptr = 0.uintptr()
     static if ELISA_TARGET_OS_POSIX:
-        trusted Unsafe.MutableGlobal:
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
             can Global.Read:
                 can Atomics.Load:
-                    result <- atomic_load_relaxed(&__elisa_free_hint_owner_cell)
+                    result <- atomic_load_relaxed(&__elisa_arena_lanes[lane].fast_owner)
     static elif ELISA_TARGET_OS_WINDOWS:
-        trusted Unsafe.MutableGlobal:
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
             can Global.Read:
                 can Atomics.Load:
-                    result <- atomic_load_relaxed(&__elisa_free_hint_owner_cell)
+                    result <- atomic_load_relaxed(&__elisa_arena_lanes[lane].fast_owner)
     static else:
         # The arena cache lock is also a no-op on single-threaded targets such as WASM.
-        trusted Unsafe.MutableGlobal:
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
             can Global.Read:
-                result <- __elisa_free_hint_owner_cell.slot.value
+                result <- __elisa_arena_lanes[lane].fast_owner.slot.value
     return result
 
 @internal
-def arena_free_hint_fast_owner_publish(owner: uintptr):
+def arena_free_hint_fast_owner_publish(lane: usize, owner: uintptr):
     static if ELISA_TARGET_OS_POSIX:
-        trusted Unsafe.MutableGlobal:
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
             can Global{Read,Write}:
                 can Atomics.Store:
-                    atomic_store_relaxed(&__elisa_free_hint_owner_cell, owner)
+                    atomic_store_relaxed(&__elisa_arena_lanes[lane].fast_owner, owner)
     static elif ELISA_TARGET_OS_WINDOWS:
-        trusted Unsafe.MutableGlobal:
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
             can Global{Read,Write}:
                 can Atomics.Store:
-                    atomic_store_relaxed(&__elisa_free_hint_owner_cell, owner)
+                    atomic_store_relaxed(&__elisa_arena_lanes[lane].fast_owner, owner)
     static else:
         # Keep the no-thread target on ordinary loads/stores, matching its cache-lock policy.
-        trusted Unsafe.MutableGlobal:
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
             can Global{Read,Write}:
-                __elisa_free_hint_owner_cell.slot.value <- owner
+                __elisa_arena_lanes[lane].fast_owner.slot.value <- owner
 
 @internal
-def arena_region_cache_take(capacity: usize, owner_tag: uintptr) -> mutable heap Region&?:
+def arena_free_hint_get(owner: uintptr) -> mutable heap Region&?:
+    lane: usize = arena_lane_of(owner)
+    # A miss is advisory only: a concurrent writer may publish this owner immediately after
+    # the load, in which case this allocation simply falls back to bump allocation. On a hit,
+    # the lock below still protects both owner validation and the region pointer's lifetime.
+    can Global.Read, Atomics.Load:
+        return null if arena_free_hint_fast_owner(lane) != owner
+    result: mutable heap Region&? = null
+    __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+    trusted Unsafe{MutableGlobal,UncheckedIndex}:
+        hint: ArenaFreeHint& = &__elisa_arena_lanes[lane].hint can Global.Read
+        can Global.Read:
+            result <- hint.region if hint.owner == owner
+    __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+    return result
+
+@internal
+def arena_free_hint_set(owner: uintptr, region: mutable heap Region&?):
+    lane: usize = arena_lane_of(owner)
+    __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+    trusted Unsafe{MutableGlobal,UncheckedIndex}:
+        can Global{Read,Write}:
+            hint: mutable ArenaFreeHint& = &__elisa_arena_lanes[lane].hint
+            hint.owner <- owner
+            hint.region <- region
+    published_owner: uintptr = owner if region != null else 0.uintptr()
+    can Global{Read,Write}, Atomics.Store:
+        arena_free_hint_fast_owner_publish(lane, published_owner)
+    __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+
+@internal
+def arena_free_hint_update(owner: uintptr, region: mutable heap Region&?):
+    lane: usize = arena_lane_of(owner)
+    matched: mutable bool = false
+    __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+    trusted Unsafe{MutableGlobal,UncheckedIndex}:
+        can Global{Read,Write}:
+            hint: mutable ArenaFreeHint& = &__elisa_arena_lanes[lane].hint
+            if hint.owner == owner:
+                hint.region <- region
+                matched <- true
+    if matched:
+        published_owner: uintptr = owner if region != null else 0.uintptr()
+        can Global{Read,Write}, Atomics.Store:
+            arena_free_hint_fast_owner_publish(lane, published_owner)
+    __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+
+@internal
+def arena_free_hint_clear(owner: uintptr):
+    lane: usize = arena_lane_of(owner)
+    # Every writer publishes the fast owner under the lock whenever the hint names a live
+    # region, and only this arena's own thread frees it, so a mismatch here means the hint
+    # holds no region of ours. A stale owner with a null region left behind is inert.
+    can Global.Read, Atomics.Load:
+        return if arena_free_hint_fast_owner(lane) != owner
+    matched: mutable bool = false
+    __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+    trusted Unsafe{MutableGlobal,UncheckedIndex}:
+        can Global{Read,Write}:
+            hint: mutable ArenaFreeHint& = &__elisa_arena_lanes[lane].hint
+            if hint.owner == owner:
+                hint.owner <- 0.uintptr()
+                hint.region <- null
+                matched <- true
+    if matched:
+        can Global{Read,Write}, Atomics.Store:
+            arena_free_hint_fast_owner_publish(lane, 0.uintptr())
+    __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+
+@internal
+def arena_free_hint_transfer(child: uintptr, parent: uintptr, child_region: mutable heap Region&?):
+    # CHILD_REGION is what the child's hint named, if it had one. Its blocks belong to PARENT now.
+    arena_free_hint_clear(child) can Global{Read,Write}, Atomics{Exchange,Load,Store}
+    return if child_region == null
+    arena_free_hint_set(parent, child_region) can Global{Read,Write}, Atomics{Exchange,Store}
+
+@internal
+def arena_cache_record_reclaim(owner: uintptr, region: mutable heap Region&?):
+    lane: usize = arena_lane_of(owner)
+    __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+    trusted Unsafe{MutableGlobal,UncheckedIndex}:
+        can Global{Read,Write}:
+            # A reclaimed span stays inside its own arena's region and is released with
+            # that arena, so it must not consume the parked-region budget: charging it
+            # here (with only a cache hit ever refunding) permanently closed the cache
+            # after 128 reclaims and sent every later free_region to munmap.
+            hint: mutable ArenaFreeHint& = &__elisa_arena_lanes[lane].hint
+            hint.owner <- owner
+            hint.region <- region
+    published_owner: uintptr = owner if region != null else 0.uintptr()
+    can Global{Read,Write}, Atomics.Store:
+        arena_free_hint_fast_owner_publish(lane, published_owner)
+    __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+
+@internal
+def arena_shared_cache_take(capacity: usize, owner_tag: uintptr) -> mutable heap Region&?:
     can Unsafe.Alias:
         result: mutable heap Region&? = null
-        __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
+        __elisa_arena_cache_lock_acquire(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Exchange
         trusted Unsafe.MutableGlobal:
             can Global{Read,Write}:
                 reuse_cache: mutable ArenaRegionCache& = &__elisa_region_cache
@@ -91,118 +195,77 @@ def arena_region_cache_take(capacity: usize, owner_tag: uintptr) -> mutable heap
                         break
                     reuse_previous <- reuse_cursor
                     reuse_cursor <- reuse_cursor.next
-        __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+        __elisa_arena_cache_lock_release(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Store
         return result
 
+# The lane of the thread that runs this: that of a place on its stack.
 @internal
-def arena_free_hint_get(owner: uintptr) -> mutable heap Region&?:
-    # A miss is advisory only: a concurrent writer may publish this owner immediately after
-    # the load, in which case this allocation simply falls back to bump allocation. On a hit,
-    # the lock below still protects both owner validation and the region pointer's lifetime.
-    can Global.Read, Atomics.Load:
-        return null if arena_free_hint_fast_owner() != owner
-    result: mutable heap Region&? = null
-    __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
-    trusted Unsafe.MutableGlobal:
-        hint: ArenaFreeHint& = &__elisa_free_hint can Global.Read
-        can Global.Read:
-            result <- hint.region if hint.owner == owner
-    __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
-    return result
+def arena_own_lane() -> usize:
+    here: mutable usize = 0
+    trusted Unsafe.PointerCast:
+        return arena_lane_of((&here).cast[uintptr])
 
 @internal
-def arena_free_hint_set(owner: uintptr, region: mutable heap Region&?):
-    __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
-    trusted Unsafe.MutableGlobal:
-        can Global{Read,Write}:
-            hint: mutable ArenaFreeHint& = &__elisa_free_hint
-            hint.owner <- owner
-            hint.region <- region
-    published_owner: uintptr = owner if region != null else 0.uintptr()
-    can Global{Read,Write}, Atomics.Store:
-        arena_free_hint_fast_owner_publish(published_owner)
-    __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+def arena_block_begun(block: mutable heap Region&, owner_tag: uintptr):
+    block.next <- null
+    block.count <- 0
+    block.owner_tag <- owner_tag
+    block.owner_next <- null
+    block.global_index <- 0
+    block.committed <- 0
+    block.free_list <- null
 
+# A parked block for CAPACITY slots, from the thread's own lane or else from the blocks that all
+# threads share.
 @internal
-def arena_free_hint_update(owner: uintptr, region: mutable heap Region&?):
-    matched: mutable bool = false
-    __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
-    trusted Unsafe.MutableGlobal:
-        can Global{Read,Write}:
-            hint: mutable ArenaFreeHint& = &__elisa_free_hint
-            if hint.owner == owner:
-                hint.region <- region
-                matched <- true
-    if matched:
-        published_owner: uintptr = owner if region != null else 0.uintptr()
-        can Global{Read,Write}, Atomics.Store:
-            arena_free_hint_fast_owner_publish(published_owner)
-    __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+def arena_region_cache_take(capacity: usize, owner_tag: uintptr) -> mutable heap Region&?:
+    can Unsafe.Alias:
+        lane: usize = arena_own_lane()
+        found: mutable heap Region&? = null
+        __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+        trusted Unsafe{MutableGlobal,UncheckedIndex}:
+            can Global{Read,Write}:
+                blocks: mutable ArenaRegionCache& = &__elisa_arena_lanes[lane].blocks
+                # Nearly all blocks have the default capacity, so the first one mostly fits.
+                if blocks.slot is first and first.capacity >= capacity:
+                    blocks.slot <- first.next
+                    blocks.reclaimed_spans <- blocks.reclaimed_spans - 1 if blocks.reclaimed_spans > 0
+                    arena_block_begun(first, owner_tag)
+                    found <- first
+        __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+        return found if found != null
+        return arena_shared_cache_take(capacity, owner_tag) can Global{Read,Write}
 
+# Parks a block of which little was used in the thread's own lane, if there is room.
 @internal
-def arena_free_hint_clear(owner: uintptr):
-    # Every writer publishes the fast owner under the lock whenever the hint names a live
-    # region, and only this arena's own thread frees it, so a mismatch here means the hint
-    # holds no region of ours. A stale owner with a null region left behind is inert.
-    can Global.Read, Atomics.Load:
-        return if arena_free_hint_fast_owner() != owner
-    matched: mutable bool = false
-    __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
-    trusted Unsafe.MutableGlobal:
+def arena_lane_try_park(r: heap Region&) -> bool:
+    return false if r.count > LANE_CACHE_MAX_USED_SLOTS
+    lane: usize = arena_own_lane()
+    parked_ok: mutable bool = false
+    __elisa_arena_cache_lock_acquire(lane) can Global{Read,Write}, Atomics.Exchange
+    trusted Unsafe{MutableGlobal,PointerCast,UncheckedIndex}:
         can Global{Read,Write}:
-            hint: mutable ArenaFreeHint& = &__elisa_free_hint
-            if hint.owner == owner:
-                hint.owner <- 0.uintptr()
-                hint.region <- null
-                matched <- true
-    if matched:
-        can Global{Read,Write}, Atomics.Store:
-            arena_free_hint_fast_owner_publish(0.uintptr())
-    __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
-
-@internal
-def arena_free_hint_transfer(child: uintptr, parent: uintptr, child_region: mutable heap Region&?):
-    transferred: mutable bool = false
-    __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
-    trusted Unsafe.MutableGlobal:
-        can Global{Read,Write}:
-            hint: mutable ArenaFreeHint& = &__elisa_free_hint
-            if hint.owner == child and child_region != null:
-                hint.owner <- parent
-                hint.region <- child_region
-                transferred <- true
-    if transferred:
-        can Global{Read,Write}, Atomics.Store:
-            arena_free_hint_fast_owner_publish(parent)
-    __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
-
-@internal
-def arena_cache_record_reclaim(owner: uintptr, region: mutable heap Region&?):
-    __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
-    trusted Unsafe.MutableGlobal:
-        can Global{Read,Write}:
-            # A reclaimed span stays inside its own arena's region and is released with
-            # that arena, so it must not consume the parked-region budget: charging it
-            # here (with only a cache hit ever refunding) permanently closed the cache
-            # after 128 reclaims and sent every later free_region to munmap.
-            hint: mutable ArenaFreeHint& = &__elisa_free_hint
-            hint.owner <- owner
-            hint.region <- region
-    published_owner: uintptr = owner if region != null else 0.uintptr()
-    can Global{Read,Write}, Atomics.Store:
-        arena_free_hint_fast_owner_publish(published_owner)
-    __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+            blocks: mutable ArenaRegionCache& = &__elisa_arena_lanes[lane].blocks
+            if blocks.reclaimed_spans < LANE_CACHE_MAX_ENTRIES:
+                parked: mutable heap Region& = r.cast[mutable heap Region&]
+                parked.next <- blocks.slot
+                blocks.slot <- parked
+                blocks.reclaimed_spans <- blocks.reclaimed_spans + 1
+                parked_ok <- true
+    __elisa_arena_cache_lock_release(lane) can Global{Read,Write}, Atomics.Store
+    return parked_ok
 
 @internal
 def arena_region_cache_try_park(r: heap Region&) -> bool:
     can Abort.Panic:
         return false if r.capacity > REGION_CACHE_MAX_SLOTS
         panic("arena cursor exceeds region capacity") if r.count > r.capacity
+        return true if (arena_lane_try_park(r) can Global{Read,Write}, Atomics{Exchange,Store})
 
         # The next owner gets the bytes as they are: an arena never promises zeros, because
         # it also hands out spans again that were freed inside of it.
         parked_ok: mutable bool = false
-        __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
+        __elisa_arena_cache_lock_acquire(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Exchange
         trusted Unsafe.MutableGlobal:
             can Global{Read,Write}:
                 cache: mutable ArenaRegionCache& = &__elisa_region_cache
@@ -213,7 +276,7 @@ def arena_region_cache_try_park(r: heap Region&) -> bool:
                         cache.slot <- parked
                     cache.reclaimed_spans <- cache.reclaimed_spans + 1
                     parked_ok <- true
-        __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+        __elisa_arena_cache_lock_release(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Store
         return parked_ok
 
 # Largest region the cache will park, in SLOTS (uintptr-sized): 128Ki slots = 1 MiB of
@@ -221,6 +284,12 @@ def arena_region_cache_try_park(r: heap Region&) -> bool:
 # before so RSS never pins a large one-off block.
 const REGION_CACHE_MAX_SLOTS: usize = 131072
 const REGION_CACHE_MAX_ENTRIES: usize = 128
+
+# How many blocks a lane parks, and how much of one may have been used, 64 KiB on 64-bit. All lanes
+# together keep about as much memory as the shared list may, and a thread that opens and frees
+# arenas one after another meets no other thread on the way.
+const LANE_CACHE_MAX_ENTRIES: usize = 32
+const LANE_CACHE_MAX_USED_SLOTS: usize = 8192
 
 # RESERVATION-sized regions get a parked list of their own. stage0 gives every function's
 # auto region the reserve_commit strategy, so in a stage0-built program (the seed product)
@@ -248,7 +317,7 @@ global mutable __elisa_reserve_region_cache: ArenaRegionCache = ArenaRegionCache
 def arena_reserve_cache_take(capacity: usize, owner_tag: uintptr) -> mutable heap Region&?:
     can Unsafe.Alias:
         result: mutable heap Region&? = null
-        __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
+        __elisa_arena_cache_lock_acquire(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Exchange
         trusted Unsafe.MutableGlobal:
             can Global{Read,Write}:
                 reuse_cache: mutable ArenaRegionCache& = &__elisa_reserve_region_cache
@@ -275,7 +344,7 @@ def arena_reserve_cache_take(capacity: usize, owner_tag: uintptr) -> mutable hea
                         break
                     reuse_previous <- reuse_cursor
                     reuse_cursor <- reuse_cursor.next
-        __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+        __elisa_arena_cache_lock_release(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Store
         return result
 
 @internal
@@ -286,16 +355,16 @@ def arena_reserve_cache_try_park(r: heap Region&) -> bool:
         return false if r.count > RESERVE_CACHE_MAX_USED_SLOTS
 
         room: mutable bool = false
-        __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
+        __elisa_arena_cache_lock_acquire(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Exchange
         trusted Unsafe.MutableGlobal:
             cache: ArenaRegionCache& = &__elisa_reserve_region_cache can Global.Read
             can Global.Read:
                 room <- cache.reclaimed_spans < RESERVE_CACHE_MAX_ENTRIES
-        __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+        __elisa_arena_cache_lock_release(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Store
         return false if not room
 
         parked_ok: mutable bool = false
-        __elisa_arena_cache_lock_acquire() can Global{Read,Write}, Atomics.Exchange
+        __elisa_arena_cache_lock_acquire(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Exchange
         trusted Unsafe.MutableGlobal:
             can Global{Read,Write}:
                 cache: mutable ArenaRegionCache& = &__elisa_reserve_region_cache
@@ -306,5 +375,5 @@ def arena_reserve_cache_try_park(r: heap Region&) -> bool:
                         cache.slot <- parked
                     cache.reclaimed_spans <- cache.reclaimed_spans + 1
                     parked_ok <- true
-        __elisa_arena_cache_lock_release() can Global{Read,Write}, Atomics.Store
+        __elisa_arena_cache_lock_release(ARENA_SHARED_LANE) can Global{Read,Write}, Atomics.Store
         return parked_ok
