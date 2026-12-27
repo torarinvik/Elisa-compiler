@@ -64,7 +64,9 @@ extend Backend:
             param_span_start: usize = structs.function_types.fn_pool_param_start[expected.bits.usize()]
             param_span_count: usize = structs.function_types.fn_pool_param_count[expected.bits.usize()]
             return null if param_span_count != lambda_params.count
-            return_llvm: LLVMTypeRef = error_set_llvm_type(structs, lambda_error_family, ctx) if lambda_is_error and error_set_has_payload(structs, lambda_error_family) else LLVMInt32TypeInContext(ctx) if lambda_is_error else llvm_type_of(return_type, structs, ctx)
+            # A large result goes where the caller says, as that of a declared function does.
+            returns_in_place: bool = not lambda_is_error and value_type_uses_sret(return_type, structs, ctx)
+            return_llvm: LLVMTypeRef = LLVMVoidTypeInContext(ctx) if returns_in_place else error_set_llvm_type(structs, lambda_error_family, ctx) if lambda_is_error and error_set_has_payload(structs, lambda_error_family) else LLVMInt32TypeInContext(ctx) if lambda_is_error else llvm_type_of(return_type, structs, ctx)
             param_types: mutable darray[ValueType] = []
             param_llvms: mutable darray[LLVMTypeRef] = []
             param_declined: mutable bool = false
@@ -72,16 +74,10 @@ extend Backend:
             while param_probe < param_span_count |param_types, param_llvms, param_declined, param_probe, param_span_start, structs, ctx|:
                 one_param: ValueType = copied_type(structs.function_types.fn_pool_params[param_span_start + param_probe])
                 param_declined <- true if one_param.kind == TypeKind.Unmodeled
-                # Lifted closures still use the first-class LLVM aggregate ABI. Until their
-                # generated entry point can copy indirect parameters and write an sret result,
-                # decline this closure shape instead of emitting a raw-function ABI mismatch.
-                param_declined <- true if value_type_uses_indirect_aggregate(one_param, structs, ctx)
                 param_types.push(one_param)
-                param_llvms.push(llvm_type_of(one_param, structs, ctx))
+                param_llvms.push(pointer_type if value_type_uses_indirect_aggregate(one_param, structs, ctx) else llvm_type_of(one_param, structs, ctx))
                 param_probe <- param_probe + 1
-            return null if:
-                param_declined
-                not lambda_is_error and value_type_uses_sret(return_type, structs, ctx)
+            return null if param_declined
             # Capture every VALUE local in scope, BY VALUE (load it now, in the caller block),
             # as stage0 captures the names a lambda's body uses: scalars, structs, string views,
             # and the small handles that stand for a value held elsewhere, a darray's or a
@@ -170,10 +166,10 @@ extend Backend:
                         store_probe <- store_probe + 1
                 else:
                     return null
-            # The LIFTED function `@lambda(ptr env, params…)`. LLVM uniquifies the name.
-            lifted_llvm_types: mutable darray[LLVMTypeRef] = []
-            lifted_llvm_types.push(pointer_type) if lambda_is_error
-            lifted_llvm_types.push(pointer_type)
+            # The LIFTED function `@lambda(ptr env, params…)`. LLVM uniquifies the name. The place
+            # of a large result, or of the value of one that may raise, comes before the env.
+            env_position: u32 = 1 if lambda_is_error or returns_in_place else 0
+            lifted_llvm_types: mutable darray[LLVMTypeRef] = [pointer_type for _ in 0..<env_position + 1]
             lifted_llvm_types.extend(param_llvms)
             takes_region: bool = fn_value_takes_region(return_type, structs)
             store_root: i64 = fn_value_store_root(param_types[0:param_types.count], return_type, structs)
@@ -202,6 +198,7 @@ extend Backend:
             can Global{Read,Write}:
                 lifted_lambda_counter <- lifted_lambda_counter + 1
             lifted_fn: LLVMValueRef = LLVMAddFunction(m, (&lambda_symbol[0]).cast[cstr], lifted_fn_type)
+            add_type_parameter_attribute(lifted_fn, 1, "sret", llvm_type_of(return_type, structs, ctx), ctx) if returns_in_place
             saved_block: LLVMBasicBlockRef = LLVMGetInsertBlock(builder)
             lifted_entry: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, lifted_fn, "entry")
             LLVMPositionBuilderAtEnd(builder, lifted_entry)
@@ -236,7 +233,7 @@ extend Backend:
                 lifted_regions.arenas.push(lifted_arena_slot) if lifted_runtime.owns_arena
                 lifted_scope.exit_arenas.extend(lifted_regions.arenas)
                 # Load each capture from the env param into a fresh local.
-                env_param: LLVMValueRef = LLVMGetParam(lifted_fn, 1 if lambda_is_error else 0)
+                env_param: LLVMValueRef = LLVMGetParam(lifted_fn, env_position)
                 load_probe: mutable usize = 0
                 if capture_llvms.count > 0:
                     if env_struct_type is lambda_capture_env_type:
@@ -258,10 +255,9 @@ extend Backend:
                 scope_load_aliases(&no_parameters, lambda_body, structs, &lifted_scope)
                 # Declare the lambda's own params after the hidden error/env parameters.
                 lifted_param_probe: mutable usize = 0
-                lifted_param_base: u32 = 2 if lambda_is_error else 1
-                while lifted_param_probe < lambda_params.count |lifted_param_probe, lifted_fn, param_llvms, param_types, lambda_params, lifted_scope, builder, lifted_param_base|:
-                    lifted_param_slot: LLVMValueRef = build_entry_alloca(builder, param_llvms[lifted_param_probe], "lambda.param")
-                    _ = LLVMBuildStore(builder, LLVMGetParam(lifted_fn, lifted_param_base + lifted_param_probe.u32()), lifted_param_slot)
+                while lifted_param_probe < lambda_params.count |lifted_param_probe, lifted_fn, param_types, lambda_params, lifted_scope, builder, env_position|:
+                    lifted_param: LLVMValueRef = LLVMGetParam(lifted_fn, env_position + 1 + lifted_param_probe.u32())
+                    lifted_param_slot: LLVMValueRef = received_parameter(lifted_param, param_types[lifted_param_probe], "lambda.param", structs, ctx, builder)
                     declare_value(&lifted_scope, lambda_params[lifted_param_probe], lifted_param_slot, param_types[lifted_param_probe], structs, ctx, builder)
                     lifted_param_probe <- lifted_param_probe + 1
                 lifted_status: EmitStatus = emit_statements(&lambda_body, return_type, &lifted_scope, &lifted_loops, &lifted_regions, fns, structs, generics, &lifted_runtime, m, ctx, builder) can Global{Read,Write}
