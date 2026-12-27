@@ -23,6 +23,7 @@ NAMES+=(
     collections/constant_texts/text_pieces
     types/literals/literals_beside_typed_numbers
     collections/darrays/added_texts
+    types/referenced_optionals/looked_up_values
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -46,4 +47,5 @@ EXPECTS+=(
     'f-string interpolation expects a string-like value (sview/dstr/cstr), got bool'
     'argument 1 to "first" expects view[usize], got view[i32]'
     'darray push expects u8, got static u8&'
+    'variable "found" expects usize?, got usize&?'
 )
