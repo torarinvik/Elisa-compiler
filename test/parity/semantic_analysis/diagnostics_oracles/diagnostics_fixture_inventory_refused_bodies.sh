@@ -20,6 +20,7 @@ NAMES+=(
     collections/constant_texts/text_of_an_array
     types/optionals_and_null/optional_compared_with_value
     collections/dicts_and_sets/dict_index_assign_of_lists
+    types/literals/literals_beside_typed_numbers
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -40,4 +41,5 @@ EXPECTS+=(
     'const "LONG" expects u8[8], got u8[4]'
     'cannot compare Fault? and Fault?: unwrap the optional first'
     'a dict stores a value under a key with `put(key, value)`'
+    'argument 1 to "first" expects view[usize], got view[i32]'
 )
