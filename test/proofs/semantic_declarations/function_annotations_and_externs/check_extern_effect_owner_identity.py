@@ -247,7 +247,7 @@ gap_ref = function_text(checker, "register_block_gap_ref")
 if not all(fragment in gap_ref for fragment in (
     "owner_module: sview",
     "extern_regular_function_owner_is_unique(owner_module, owner, table)",
-    "table.function_effect_module[known_index] == owner_module",
+    "table.function_effect_module[known] == owner_module",
     "table.function_effect_module <- table.function_effect_module.push(owner_module)",
 )):
     raise SystemExit("block-gap rows must retain exact caller module identity and fail closed for same-module overloads")

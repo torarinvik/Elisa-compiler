@@ -9,6 +9,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 UNKNOWN_SOURCE = ROOT / "src/semantic/resolution/names/check_unknown_type_name.elisa"
+ELEMENT_SOURCE = ROOT / "src/semantic/resolution/names/check_annotation_elements.elisa"
 STRUCT_SOURCE = ROOT / "src/semantic/resolution/names/resolve_struct_layout.elisa"
 FIXTURE = ROOT / "test/repro/modules_and_visibility/static_scopes/unknown_type_generic_owner.elisa"
 SMOKE = ROOT / "test/parity/semantic_analysis/declaration_checks/unknown_type_generic_owner_smoke.sh"
@@ -25,7 +26,7 @@ def function_source(source: str, name: str) -> str:
     return match.group(0)
 
 
-unknown = UNKNOWN_SOURCE.read_text()
+unknown = UNKNOWN_SOURCE.read_text() + ELEMENT_SOURCE.read_text()
 structs = STRUCT_SOURCE.read_text()
 fixture = FIXTURE.read_text()
 smoke = read_parity_smoke_source(SMOKE)
