@@ -17,8 +17,8 @@ for row in rows |total: i64 = 0| -> total:
         total <- total + parsed.count.i64()
 ```
 
-A region block inside a loop is created once and reset on each pass, so the loop does not
-return memory to the system every iteration. A region block is a statement and does not
+A region block inside a loop, with or without a size, is created once and reset on each pass, so
+the loop does not return memory to the system every iteration. A region block is a statement and does not
 yield a value.
 
 ## What lives in a region

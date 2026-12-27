@@ -90,6 +90,32 @@ extend Backend:
             argument_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
             _ = LLVMBuildCall2(builder, function_type, function, argument_pointer, 7, "")
 
+        # Give the region in ARENA_SLOT its first block, of CAPACITY bytes. Where KEEPS_BLOCKS, the
+        # region is one in a loop and has its blocks from the first pass on.
+        def emit_region_first_block(arena_slot: LLVMValueRef, capacity: i64, keeps_blocks: bool, target_bits: u32, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            size_type: LLVMTypeRef = runtime_size_llvm_type(ctx, target_bits)
+            arena_type: LLVMTypeRef = arena_llvm_type(ctx, target_bits)
+            begin: LLVMValueRef = LLVMBuildStructGEP2(builder, arena_type, arena_slot, 0, "region.begin")
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            ready: LLVMBasicBlockRef? = LLVMAppendBasicBlockInContext(ctx, function, "region.ready") if keeps_blocks else null
+            if ready is known:
+                first_pass: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "region.first.pass")
+                held: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), begin, "region.held")
+                _ = LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntPredicate::EQ, held, LLVMConstNull(LLVMTypeOf(held)), "region.is.new"), first_pass, known)
+                LLVMPositionBuilderAtEnd(builder, first_pass)
+            # The runtime counts a block in words.
+            word_bytes: u64 = target_bits.u64() / 8
+            words: LLVMValueRef = llvm_constant_integer(size_type, (capacity.u64() - 1) / word_bytes + 1, 0)
+            arguments: darray[LLVMValueRef] = [words, llvm_constant_integer(size_type, 0, 0)]
+            argument_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+            block: LLVMValueRef = LLVMBuildCall2(builder, runtime.new_region_backend_type, (runtime.new_region_backend can Global{Read,Write}), argument_pointer, 2, "region.init")
+            _ = LLVMBuildStore(builder, block, begin)
+            _ = LLVMBuildStore(builder, block, LLVMBuildStructGEP2(builder, arena_type, arena_slot, 1, "region.end"))
+            emit_region_profile_create(arena_slot, block, words, m, ctx, builder, target_bits)
+            if ready is reached:
+                _ = LLVMBuildBr(builder, reached)
+                LLVMPositionBuilderAtEnd(builder, reached)
+
         def emit_statement_binding_blocks(block_kind: sview, block_clause: darray[sview @source]&, block_binding: sview @source, block_body: darray[Stmt]&, block_line: Ast::Pos, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             # The declining answer, named the way the caller's own branches name it.
             declined_status: EmitStatus = EmitStatus.Declined
@@ -435,9 +461,7 @@ extend Backend:
             # (nulled) arena is a no-op.
             #
             # An explicit capacity takes its backing UP FRONT, the same as the block
-            # form below — stage0 emits `new_region_backend(N, 0)` for BOTH spellings.
-            # Treating the capacity as a droppable allocation-strategy detail left the
-            # arena with no backing store at all.
+            # form below.
             if block_binding != "" and block_body.count == 0:
                 stmt_region_arena_type: LLVMTypeRef = arena_llvm_type(ctx, structs.target.target_pointer_bits)
                 stmt_region_storage: mutable darray[u8] = []
@@ -451,15 +475,7 @@ extend Backend:
                     stmt_region_probe: mutable i64 = 0
                     stmt_region_capacity <- stmt_region_probe if fold_const_capacity_text(stmt_region_word, structs, stmt_region_probe) and stmt_region_probe > 0
                 if stmt_region_capacity > 0:
-                    stmt_region_capacity_value: LLVMValueRef = llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), stmt_region_capacity.u64(), 0)
-                    stmt_region_backing_args: mutable darray[LLVMValueRef] = [stmt_region_capacity_value, llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), 0, 0)]
-                    stmt_region_backing_pointer: void& = (&stmt_region_backing_args[0]).cast[void&] can Unsafe.PointerCast
-                    stmt_region_backing: LLVMValueRef = LLVMBuildCall2(builder, runtime.new_region_backend_type, (runtime.new_region_backend can Global{Read,Write}), stmt_region_backing_pointer, 2, "region.init")
-                    stmt_region_begin: LLVMValueRef = LLVMBuildStructGEP2(builder, stmt_region_arena_type, stmt_region_slot, 0, "region.begin")
-                    stmt_region_end: LLVMValueRef = LLVMBuildStructGEP2(builder, stmt_region_arena_type, stmt_region_slot, 1, "region.end")
-                    _ = LLVMBuildStore(builder, stmt_region_backing, stmt_region_begin)
-                    _ = LLVMBuildStore(builder, stmt_region_backing, stmt_region_end)
-                    emit_region_profile_create(stmt_region_slot, stmt_region_backing, stmt_region_capacity_value, m, ctx, builder, structs.target.target_pointer_bits)
+                    (emit_region_first_block(stmt_region_slot, stmt_region_capacity, false, structs.target.target_pointer_bits, runtime, m, ctx, builder) can Global{Read,Write})
                 else:
                     stmt_region_strategy: LLVMValueRef = LLVMBuildStructGEP2(builder, stmt_region_arena_type, stmt_region_slot, 3, "region.strategy")
                     _ = LLVMBuildStore(builder, llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), 0, 0), stmt_region_strategy)
@@ -480,9 +496,10 @@ extend Backend:
             scoped_runtime: mutable Runtime = copied_runtime(runtime)
             scoped_arena_type: LLVMTypeRef = arena_llvm_type(ctx, structs.target.target_pointer_bits)
             scoped_name_storage: mutable darray[u8] = []
-            reuse_loop_region: bool = region_capacity == 0 and loops.continues.count > 0
+            reuse_loop_region: bool = loops.continues.count > 0
             scoped_slot: LLVMValueRef = build_entry_alloca_zeroed(builder, scoped_arena_type, sview_to_cstr(block_clause[0], scoped_name_storage))
-            # Retain lazy loop backing until function exit, matching stage0. Scope cleanup
+            # A region in a loop keeps its memory until the function ends, and each pass starts
+            # with it empty. Scope cleanup
             # uses the defer stack so continue/break and user defers preserve their order.
             if reuse_loop_region:
                 local_scope.deferred <- local_scope.deferred.push(DeferredAction{body: [], names: [], slots: [], types: [], scope_exit: false, region_cleanup: 1, region_slot: scoped_slot})
@@ -490,19 +507,7 @@ extend Backend:
             if reuse_loop_region:
                 local_scope.deferred <- local_scope.deferred.push(DeferredAction{body: [], names: [], slots: [], types: [], scope_exit: true, region_cleanup: 2, region_slot: scoped_slot})
             if region_capacity > 0:
-                # An explicit capacity takes its backing UP FRONT from the runtime, and
-                # `begin` and `end` both start at it (stage0's shape). The lazy strategy
-                # word stays 0: the backing already exists, so there is nothing to
-                # allocate on first use.
-                region_capacity_value: LLVMValueRef = llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), region_capacity.u64(), 0)
-                region_backing_args: mutable darray[LLVMValueRef] = [region_capacity_value, llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), 0, 0)]
-                region_backing_pointer: void& = (&region_backing_args[0]).cast[void&] can Unsafe.PointerCast
-                region_backing: LLVMValueRef = LLVMBuildCall2(builder, scoped_runtime.new_region_backend_type, (scoped_runtime.new_region_backend can Global{Read,Write}), region_backing_pointer, 2, "region.init")
-                region_begin: LLVMValueRef = LLVMBuildStructGEP2(builder, scoped_arena_type, scoped_slot, 0, "region.begin")
-                region_end: LLVMValueRef = LLVMBuildStructGEP2(builder, scoped_arena_type, scoped_slot, 1, "region.end")
-                _ = LLVMBuildStore(builder, region_backing, region_begin)
-                _ = LLVMBuildStore(builder, region_backing, region_end)
-                emit_region_profile_create(scoped_slot, region_backing, region_capacity_value, m, ctx, builder, structs.target.target_pointer_bits)
+                (emit_region_first_block(scoped_slot, region_capacity, reuse_loop_region, structs.target.target_pointer_bits, scoped_runtime, m, ctx, builder) can Global{Read,Write})
             else:
                 scoped_strategy: LLVMValueRef = LLVMBuildStructGEP2(builder, scoped_arena_type, scoped_slot, 3, "region.strategy")
                 _ = LLVMBuildStore(builder, llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), 0, 0), scoped_strategy)
