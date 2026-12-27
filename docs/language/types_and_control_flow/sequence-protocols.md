@@ -67,6 +67,10 @@ documentation use `len`. The length is a `usize`, except on a string view, where
 arrays, views and string views. A `cstr` has no stored length: `value.len` on it counts the
 bytes up to the terminator, as before.
 
+A loop, a query, a slice and `zip` go over every byte of a text that is written there, also over a
+zero byte: `for byte in "a\0b"` has three rounds. A name without a type of its own, `text = "a\0b"`,
+is a `cstr`, which ends at its first zero byte; `text: sview = "a\0b"` keeps all three.
+
 Before this, a `darray` had only `count` and a view only `len`, so a function could not be
 written once for both, and a fold over a view failed because its lowering read `count`.
 

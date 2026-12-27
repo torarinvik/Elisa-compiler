@@ -63,7 +63,9 @@ files of the standard library that it includes, therefore give such a list a nam
 
 Use `dstr` for an owned, growable string, like C++ `std::string`. Use
 `sview` for a borrowed range, like `std::string_view`. The view does
-not own the storage or extend its lifetime.
+not own the storage or extend its lifetime. `dstr` is `darray[u8]` by
+another name: each is accepted wherever the other is, and a string
+literal starts either.
 
 A string literal on the right of `+=` appends its UTF-8 bytes in one `extend` operation. Embedded
 zero bytes count toward the length. No terminator is appended.
