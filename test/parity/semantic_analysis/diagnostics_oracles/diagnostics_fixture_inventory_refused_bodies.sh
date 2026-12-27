@@ -19,6 +19,7 @@ NAMES+=(
     operators/tuple_comparisons/compared_tuples
     collections/constant_texts/text_of_an_array
     types/optionals_and_null/optional_compared_with_value
+    collections/dicts_and_sets/dict_index_assign_of_lists
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -38,4 +39,5 @@ EXPECTS+=(
     'cannot compare (first: i64, second: i64) and (first: i64, second: i64, third: i64)'
     'const "LONG" expects u8[8], got u8[4]'
     'cannot compare Fault? and Fault?: unwrap the optional first'
+    'a dict stores a value under a key with `put(key, value)`'
 )
