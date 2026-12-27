@@ -20,6 +20,7 @@ NAMES+=(
     collections/constant_texts/text_of_an_array
     types/optionals_and_null/optional_compared_with_value
     collections/dicts_and_sets/dict_index_assign_of_lists
+    collections/constant_texts/text_pieces
     types/literals/literals_beside_typed_numbers
 )
 EXPECTS+=(
@@ -41,5 +42,6 @@ EXPECTS+=(
     'const "LONG" expects u8[8], got u8[4]'
     'cannot compare Fault? and Fault?: unwrap the optional first'
     'a dict stores a value under a key with `put(key, value)`'
+    'f-string interpolation expects a string-like value (sview/dstr/cstr), got bool'
     'argument 1 to "first" expects view[usize], got view[i32]'
 )
