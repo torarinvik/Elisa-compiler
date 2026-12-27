@@ -81,6 +81,8 @@ def fill(kept: mutable Kept&) -> void can[Memory.Allocate, Abort.Panic]:
 It does not matter how the value is written (a struct, a tuple, an enum, an optional, an `if`, a
 `match`, a call's result), nor how many calls lie between, and a global counts as the caller's.
 A call through a function value is judged as if the function kept whatever it is given.
+A fixed-size array that a call gives by value lies in the function that wrote the call, also without
+a name: `total(made()[:])` is fine, and giving back `made()[:]`, or `held().buffer[1:]`, is refused.
 Store a copy instead, in a field that owns it: `darray[i64]` for `view[i64]`, `dstr` for `sview`.
 
 ## Views that may write

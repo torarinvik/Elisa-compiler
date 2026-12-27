@@ -313,6 +313,8 @@ NAMES=(
     collections/array_literals/empty_literal_view_field
     collections/array_literals/array_length_not_constant
     declarations/destructured_names/destructured_nested_shadow
+    escape_analysis/unnamed_arrays/unnamed_array_view_return
+    escape_analysis/unnamed_arrays/untyped_array_view_return
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -624,6 +626,8 @@ EXPECTS=(
     'empty list literal requires an expected array or darray type'
     "array size must be a compile-time integer"
     "declares a new local that shadows the outer local"
+    "view of an array that no name holds escapes via return"
+    "returning an aggregate or helper result that contains a reference into function-local storage"
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
