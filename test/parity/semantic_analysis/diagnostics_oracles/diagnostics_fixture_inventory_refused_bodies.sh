@@ -24,6 +24,7 @@ NAMES+=(
     types/literals/literals_beside_typed_numbers
     collections/darrays/added_texts
     types/referenced_optionals/looked_up_values
+    ownership/value_threading/value_block_changes_by_methods
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -48,4 +49,5 @@ EXPECTS+=(
     'argument 1 to "first" expects view[usize], got view[i32]'
     'darray push expects u8, got static u8&'
     'variable "found" expects usize?, got usize&?'
+    'value block may not mutate the outer binding "counter" through a call'
 )

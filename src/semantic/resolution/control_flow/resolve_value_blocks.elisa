@@ -312,19 +312,6 @@ extend Semantic:
                             pass
                 return ""
 
-        # The binding a call argument hands over: `outer`, or the root of an explicit borrow
-        # (`&outer`, `&outer.field`). "" for any other expression.
-        def value_block_argument_binding(argument: Ast::Expr) -> sview @source:
-            can Abort.Panic:
-                match argument:
-                    Expr.Unary(operator, operand, _):
-                        return target_root_ident(operand) if operator == TokenKind.Ampersand
-                    _:
-                        pass
-                # `null` is spelled like a name but names no binding.
-                name: sview = ident_name_of(argument)
-                sview("", 0, 0) if name == "null" else name
-
         # The root names an assignment target writes: `name`, `name.field`, `name[index]`,
         # or each name of a `rebind a, b = ...` tuple.
         def value_block_assigned_roots(target: Ast::Expr) -> darray[sview]:
@@ -334,20 +321,6 @@ extend Semantic:
                         return [target_root_ident(element) for element in elements]
                     _:
                         return [target_root_ident(target)]
-
-        # A free-function call `f(outer)` or `f(&outer)` inside a value block that passes an
-        # outer binding into a `mutable T&` parameter mutates it THROUGH the call — an E4 violation.
-        def check_value_block_call_args(callee: sview, arguments: darray[Ast::Expr], locals: darray[sview], bound: darray[sview]&, line: u32, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                # Parameters are looked up by the callee's bare name. With several functions of
-                # that name (overloads, or the same name in two modules) the rows of one cannot be
-                # told from another's, so only an unambiguous callee is judged.
-                return if direct_function_count(table, callee) != 1
-                position: mutable usize = 0
-                for argument in arguments |table, position| -> table:
-                    argument_name: sview = value_block_argument_binding(argument)
-                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ValueBlockMutation, name: argument_name, pos: Ast::expr_pos(argument), line: line, expected: "call", actual: ""}) if value_block_is_outer(argument_name, locals, bound, table) and frame_interproc_param_mutable_ref(table, callee, position)
-                    position <- position + 1
 
         # A discarded block cannot thread a receiver back to its caller.
         # Check its final method just as we check a preceding statement.
@@ -361,47 +334,6 @@ extend Semantic:
                     if value_block_is_outer(name, locals, bound, table):
                         position: Ast::Pos = Ast::expr_pos(receiver)
                         table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ValueBlockMutation, name: name, pos: position, line: position.line, expected: "call", actual: ""})
-
-        # The same rule for calls nested inside an expression: the block's value
-        # (`bump(&counter) + step`), a local's initializer, an assigned value or a condition.
-        # Walks the operand shapes a call usually sits in; any other shape is left unreported.
-        def check_value_block_expression_calls(expression: Ast::Expr, locals: darray[sview], bound: darray[sview]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                match expression:
-                    Expr.Call(callee, arguments, _, call_pos):
-                        match callee:
-                            Expr.Ident(callee_name, _):
-                                table <- check_value_block_call_args(callee_name, arguments, locals, bound, call_pos.line, table)
-                            Expr.Field(receiver, _, _):
-                                table <- check_value_block_expression_calls(receiver, locals, bound, table)
-                            _:
-                                pass
-                        for argument in arguments |table|:
-                            table <- check_value_block_expression_calls(argument, locals, bound, table)
-                    Expr.Binary(left, _, right, _):
-                        table <- check_value_block_expression_calls(left, locals, bound, table)
-                        table <- check_value_block_expression_calls(right, locals, bound, table)
-                    Expr.Unary(_, operand, _):
-                        table <- check_value_block_expression_calls(operand, locals, bound, table)
-                    Expr.Paren(inner, _):
-                        table <- check_value_block_expression_calls(inner, locals, bound, table)
-                    Expr.Field(receiver, _, _):
-                        table <- check_value_block_expression_calls(receiver, locals, bound, table)
-                    Expr.Index(object, index, _):
-                        table <- check_value_block_expression_calls(object, locals, bound, table)
-                        table <- check_value_block_expression_calls(index, locals, bound, table)
-                    Expr.If(condition, then_expression, else_expression, _):
-                        table <- check_value_block_expression_calls(condition, locals, bound, table)
-                        table <- check_value_block_expression_calls(then_expression, locals, bound, table)
-                        table <- check_value_block_expression_calls(else_expression, locals, bound, table)
-                    Expr.Array(elements, _):
-                        for element in elements |table|:
-                            table <- check_value_block_expression_calls(element, locals, bound, table)
-                    Expr.Tuple(elements, _):
-                        for element in elements |table|:
-                            table <- check_value_block_expression_calls(element, locals, bound, table)
-                    _:
-                        pass
 
         # Walk statements looking for direct assignments to outer bindings. `outer` is any
         # name that is a known enclosing-scope binding (a function local/param in `bound`, or a
@@ -468,19 +400,8 @@ extend Semantic:
                                     # stage0 points at the loop's keyword; the loop is the block's last statement.
                                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ValueBlockMutation, name: nested_receiver, pos: Ast::stmt_pos(nested_statements[nested_statements.count - 1]), line: nested_line.line, expected: "call", actual: ""}) if nested_receiver != ""
                                     table <- walk_value_block_mutations(nested_statements, locals, bound, table) if nested_value is Ast::Expr.Invalid
-                                Expr.Call(callee, arguments, argument_names, call_line):
-                                    match callee:
-                                        Expr.Field(receiver, method, field_line):
-                                            receiver_name: sview = target_root_ident(receiver)
-                                            receiver_in_scope: bool = (any enclosing_name in bound where enclosing_name == receiver_name) or find_symbol(table, receiver_name) is receiver_symbol
-                                            mutates_outer: bool = frame_mutating_method(method) and receiver_name != "" and not is_local(receiver_name, locals) and receiver_in_scope and not (receiver_name.len >= 2 and receiver_name[0] == '_' and receiver_name[1] == '_')
-                                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ValueBlockMutation, name: receiver_name, pos: line, line: line.line, expected: "call", actual: ""}) if mutates_outer
-                                            for argument in arguments |table|:
-                                                table <- check_value_block_expression_calls(argument, locals, bound, table)
-                                        Expr.Ident(callee_name, callee_line):
-                                            table <- check_value_block_expression_calls(expression, locals, bound, table)
-                                        _:
-                                            pass
+                                Expr.Call(_, _, _, _):
+                                    table <- check_value_block_expression_calls(expression, locals, bound, table)
                                 _:
                                     pass
                             table
