@@ -29,6 +29,7 @@ NAMES+=(
     regions/region_parameters/pushed_literals
     error_handling/catch_and_propagation/catch_of_a_choice
     operators/comparisons/container_equality
+    functions/calls/changes_in_taken_copies
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -58,4 +59,5 @@ EXPECTS+=(
     'darray push allocates into function-scoped region "brief" while growing "rows"'
     'could not tell which errors the call of this `catch` may raise'
     'compare texts by their views'
+    'this change of "total" is lost'
 )

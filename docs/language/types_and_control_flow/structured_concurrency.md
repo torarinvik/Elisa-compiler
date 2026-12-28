@@ -64,6 +64,20 @@ def squares(count: usize) -> darray[u64] can[Memory.Allocate, Abort.Panic, Paral
     [square(index) for index in 0..<count by par]
 ```
 
+The body works on a copy of each local around it, made anew for each value. A change of that copy
+would be lost, so it is refused, and so it is in the body of a lambda. What a reference leads to is
+shared: a counter for all workers is an `AtomicCell` that the function with the `by par` takes as a
+reference:
+
+```elisa
+def next_turns(next: mutable AtomicCell[i64]&) -> darray[i64] can[Memory{Allocate,Release}, Abort.Panic, Parallel]:
+    [atomic_fetch_add_acqrel(next, 1) for _ in 0..<8 by par]
+```
+
+A store to an element, `list[0] <- 1`, reaches the elements of the list outside. Two workers must not
+write to the same element. `fill(&list, place)` is refused even where `fill` only writes elements, as
+its signature does not say so; give a `mutable view` of them, `fill(list[:], place)`.
+
 A `pool` or `nursery` block that leaves its pool idle sets the workers aside, and the next
 block of the same width takes them over, so blocks opened one after another do not each
 spawn threads. A pool made with `pool_new` is not set aside: `pool_shutdown` joins its workers.
