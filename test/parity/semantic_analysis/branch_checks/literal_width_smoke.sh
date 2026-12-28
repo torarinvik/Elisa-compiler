@@ -21,18 +21,20 @@ refusals() {
 }
 
 # Each refused literal as LINE VALUE: what the fixture says, then what the compiler says.
-awk '/# cut -?[0-9]+$/ { print NR, $NF }' "$FIXTURES/refused.elisa" | sort >"$WORK/expected.txt"
-[[ -s "$WORK/expected.txt" ]] || fail "refused.elisa marks no literal"
-for mode in check header obj; do
-  output=()
-  [[ "$mode" != obj ]] || output=(-o "$WORK/refused.o")
-  status=0
-  "$STAGE1" -emit "$mode" ${output[@]+"${output[@]}"} "$FIXTURES/refused.elisa" >"$WORK/$mode.txt" 2>&1 || status=$?
-  [[ "$status" -eq 1 ]] || fail "refused.elisa: -emit $mode ended with $status instead of 1"
-  refusals "$WORK/$mode.txt" | sed -E 's/^([0-9]+)[^ ]* ([^ ]+) .*/\1 \2/' | sort >"$WORK/actual.txt"
-  diff "$WORK/expected.txt" "$WORK/actual.txt" >&2 || fail "refused.elisa: -emit $mode refuses other literals than those marked"
+for fixture in wide_refused refused; do
+  awk '/# cut -?[0-9]+$/ { print NR, $NF }' "$FIXTURES/$fixture.elisa" | sort >"$WORK/$fixture.expected.txt"
+  [[ -s "$WORK/$fixture.expected.txt" ]] || fail "$fixture.elisa marks no literal"
+  for mode in check header obj; do
+    output=()
+    [[ "$mode" != obj ]] || output=(-o "$WORK/refused.o")
+    status=0
+    "$STAGE1" -emit "$mode" ${output[@]+"${output[@]}"} "$FIXTURES/$fixture.elisa" >"$WORK/$mode.txt" 2>&1 || status=$?
+    [[ "$status" -eq 1 ]] || fail "$fixture.elisa: -emit $mode ended with $status instead of 1"
+    refusals "$WORK/$mode.txt" | sed -E 's/^([0-9]+)[^ ]* ([^ ]+) .*/\1 \2/' | sort >"$WORK/actual.txt"
+    diff "$WORK/$fixture.expected.txt" "$WORK/actual.txt" >&2 || fail "$fixture.elisa: -emit $mode refuses other literals than those marked"
+  done
+  [[ ! -e "$WORK/refused.o" ]] || fail "$fixture.elisa: an object was written"
 done
-[[ ! -e "$WORK/refused.o" ]] || fail "refused.elisa: an object was written"
 
 if [[ -n "${ELISACORE_BIN:-}" ]]; then
   "$ELISACORE_BIN" -emit semantic "$FIXTURES/refused.elisa" >"$WORK/stage0.txt" 2>&1 && fail "refused.elisa: Stage0 accepts it"
@@ -52,4 +54,4 @@ for level in O0 O2; do
   "$WORK/accepted" || status=$?
   [[ "$status" -eq 0 ]] || fail "accepted.elisa: wrong result at $level: $status"
 done
-echo "literal width smoke OK: $(wc -l <"$WORK/expected.txt" | tr -d ' ') literals refused, the rest right at -O0 and -O2"
+echo "literal width smoke OK: $(cat "$WORK"/*.expected.txt | wc -l | tr -d ' ') literals refused, the rest right at -O0 and -O2"
