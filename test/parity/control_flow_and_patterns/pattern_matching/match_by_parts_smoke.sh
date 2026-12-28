@@ -124,15 +124,6 @@ def length_of(step: Step) -> i64:
         _: 0
 PROGRAM
 
-# A case of an element that no arm takes: the check does not know the element's type.
-stops case_left_out <<'PROGRAM'
-    steps: array[Step, 1] = [step]
-    match steps[0]:
-        Step.Rest: return 3
-        Step.Turn(_): return 6
-    0
-PROGRAM
-
 # Where every case has its arm, nothing is left to stop the program.
 cat > "$WORK/every_case.elisa" <<'PROGRAM'
 enum Step:
@@ -201,6 +192,17 @@ def pick(number: i64) -> i64:
         1, second: second
     result
 PROGRAM
+refused cases_of_an_element 'non-exhaustive match over "Step"; missing variants: Step.Move, Step.Turn' <<'PROGRAM'
+enum Step:
+    Rest
+    Move(length: i64)
+    Turn(back: bool)
+
+def taken(steps: view[Step]) -> i64:
+    match steps[0]:
+        Step.Rest: return 3
+    0
+PROGRAM
 refused number_for_a_bool 'top-level bool match arm must use true, false or _' <<'PROGRAM'
 def pick(ready: bool) -> i64:
     match ready:
@@ -253,4 +255,4 @@ def pick(form: fn(i64) -> i64 error[Trouble], number: i64) -> i64:
         1: return 1
         _: return 2
 PROGRAM
-echo "match by parts smoke OK: 3 programs at -O0 and -O2, 6 stopped, 9 refused"
+echo "match by parts smoke OK: 3 programs at -O0 and -O2, 5 stopped, 10 refused"

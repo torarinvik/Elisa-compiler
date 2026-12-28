@@ -29,6 +29,7 @@ NAMES+=(
     regions/region_parameters/pushed_literals
     error_handling/catch_and_propagation/catch_of_a_choice
     operators/comparisons/container_equality
+    pattern_matching/match_scrutinees_and_arms/cases_of_unnamed_values
     functions/calls/changes_in_taken_copies
 )
 EXPECTS+=(
@@ -59,5 +60,6 @@ EXPECTS+=(
     'darray push allocates into function-scoped region "brief" while growing "rows"'
     'could not tell which errors the call of this `catch` may raise'
     'compare texts by their views'
+    'missing variants: Kind.Array, Kind.View'
     'this change of "total" is lost'
 )

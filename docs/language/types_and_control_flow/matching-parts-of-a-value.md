@@ -63,6 +63,11 @@ may name an error by its bare variant, also where a constant has that name.
 
 ## Complete matches
 
+A `match` over an enum names every case or ends with `_:`. That holds for any value of the enum: a
+name, an element, a field, what a call gives, the element of a loop or a reference. The refusal lists
+the cases that are missing. An arm with a condition, `Kind.View(size) if size > 3:`, does not count for
+its case.
+
 A `match` over a bool has the arms `true:` and `false:`, and is complete with both. A `match` that
 gives a value and may leave one out is refused; a last arm `_:` completes it. This holds wherever the `match` stands,
 also as an argument, an operand or the value of another arm.

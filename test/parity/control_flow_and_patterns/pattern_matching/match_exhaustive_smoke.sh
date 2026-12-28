@@ -22,6 +22,10 @@ E3='enum E:\n    A\n    B\n    C\n\n'
 out=$(printf "${E3}def f(e: E) -> i64:\n    match e:\n        E.A:\n            return 1\n        E.B:\n            return 2\n" | "$RPT")
 grep -q "non-exhaustive match over \"E\"; missing variants: E.C" <<< "$out" || fail "missing variant not flagged: $out"
 
+# 1b. every variant that is left out is named.
+out=$(printf "${E3}def f(e: E) -> i64:\n    match e:\n        E.B:\n            return 1\n" | "$RPT")
+grep -q "missing variants: E.A, E.C" <<< "$out" || fail "not every missing variant is named: $out"
+
 # 2. an exhaustive match must NOT be flagged.
 out=$(printf "${E3}def g(e: E) -> i64:\n    match e:\n        E.A:\n            return 1\n        E.B:\n            return 2\n        E.C:\n            return 3\n" | "$RPT")
 grep -q "non-exhaustive" <<< "$out" && fail "false positive on exhaustive match: $out"
