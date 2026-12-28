@@ -12,6 +12,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 REPO_ROOT="$ROOT"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 source "$ROOT/test/parity/shared/resolve_elisac.sh"
+source "$ROOT/test/parity/shared/assertions.sh"
 FIXTURES="$ROOT/test/repro/control_flow_and_patterns/matching_by_parts"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
@@ -123,6 +124,43 @@ def length_of(step: Step) -> i64:
         _: 0
 PROGRAM
 
+# A case of an element that no arm takes: the check does not know the element's type.
+stops case_left_out <<'PROGRAM'
+    steps: array[Step, 1] = [step]
+    match steps[0]:
+        Step.Rest: return 3
+        Step.Turn(_): return 6
+    0
+PROGRAM
+
+# Where every case has its arm, nothing is left to stop the program.
+cat > "$WORK/every_case.elisa" <<'PROGRAM'
+enum Step:
+    Rest
+    Move(length: i64)
+
+const enum Side:
+    Left
+    Right
+
+def taken(step: Step, side: Side) -> i64:
+    first: i64 = match step:
+        Step.Rest: 3
+        Step.Move(length): length
+    second: i64 = match side:
+        Side.Left: 1
+        Side.Right: 2
+    first ^ second
+
+def main() -> i32:
+    (taken(Step.Move(2), Side.Right)).i32()
+PROGRAM
+"$STAGE1" -emit llvm -O0 -o "$WORK/every_case.ll" "$WORK/every_case.elisa" > "$WORK/log" 2>&1 ||
+    fail "every_case is refused: $(grep -v warning "$WORK/log" | head -3)"
+sed -n '/define.*taken/,/^}/p' "$WORK/every_case.ll" > "$WORK/taken.ll"
+grep -q unreachable "$WORK/taken.ll" || fail "every_case has no unreachable end"
+must_fail grep -q trap "$WORK/taken.ll"
+
 refused() { # refused NAME MESSAGE, the program on standard input
     cat > "$WORK/$1.elisa"
     if "$STAGE1" -emit check "$WORK/$1.elisa" > "$WORK/log" 2>&1; then
@@ -215,4 +253,4 @@ def pick(form: fn(i64) -> i64 error[Trouble], number: i64) -> i64:
         1: return 1
         _: return 2
 PROGRAM
-echo "match by parts smoke OK: 3 programs at -O0 and -O2, 5 stopped, 9 refused"
+echo "match by parts smoke OK: 3 programs at -O0 and -O2, 6 stopped, 9 refused"
