@@ -70,13 +70,21 @@ def refused(word: u32, long: u64, byte: u8, whole: i64) -> void:
     kept: mutable u16 = 1
     kept <<= 16
     print(kept)
+def wide(value: u128, whole: i128) -> u128:
+    print(value << 64)
+    print(whole >> 127)
+    print(value << 128)
+    print(1 << 64)
+    value >> 100
 EOF
 cat > "$work/expected" <<'EOF'
 5 shift count is out of range for u32 (valid range 0..31)
 6 shift count is out of range for u32 (valid range 0..31)
 7 shift count is out of range for u8 (valid range 0..7)
-8 shift count is out of range for every integer width (valid range 0..63)
+8 shift count is out of range for i64 (valid range 0..63)
 10 shift count is out of range for u16 (valid range 0..15)
+15 shift count is out of range for every integer width (valid range 0..127)
+16 shift count is out of range for every integer width (valid range 0..63)
 EOF
 ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit check "$work/constants.elisa" 2>&1 | grep 'shift count' | sed -E 's|^[^:]*:([0-9]+)[^ ]* |\1 |' | sort -n > "$work/actual" || true
 diff -u "$work/expected" "$work/actual" >&2 || fail "constants: other amounts refused"
