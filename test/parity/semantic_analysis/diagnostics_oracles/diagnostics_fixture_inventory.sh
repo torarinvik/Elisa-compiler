@@ -283,7 +283,6 @@ NAMES=(
     functions/qualified_calls/qualified_call_argument_type
     declarations/duplicates_and_shadowing/duplicate_reopened_module_function
     declarations/fields/darray_unknown_method
-    collections/containers/comprehension_into_reference_field
     types/optionals_and_null/optional_bind_requires_optional
     declarations/fields/sview_length_field
     ownership/value_threading/value_block_call_in_assignment
@@ -596,7 +595,6 @@ EXPECTS=(
     'argument 1 to "Other.inspect" expects i64, got sview'
     'duplicate declaration "Things.helper" (already defined as func)'
     'struct "DynArray" has no field "insert"'
-    'comprehension has no region to allocate in'
     'requires an optional or nullable reference (refstate fact nullable), got'
     "struct \"StringView\" has no field \"length\""
     "value block may not mutate the outer binding \"table\" through a call (docs/119 E4)"

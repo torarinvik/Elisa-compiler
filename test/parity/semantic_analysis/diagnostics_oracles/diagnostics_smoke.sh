@@ -207,6 +207,7 @@ run_case reference_authority_upgrade_reborrow pos "$FIXTURES/references/referenc
 run_case reference_authority_upgrade_value pos "$FIXTURES/references/reference_authority_and_writes/reference_authority_upgrade_value.pos.elisa" "upgrading a read-only reference to a mutable one"
 run_case reference_authority_cast neg "$FIXTURES/references/reference_authority_and_writes/reference_authority_cast.neg.elisa" "forging a reference from an integer"
 run_case reference_authority_cast neg "$FIXTURES/references/reference_authority_and_writes/reference_authority_cast.neg.elisa" "upgrading a read-only reference to a mutable one"
+run_case comprehension_into_reference_field neg "$FIXTURES/collections/containers/comprehension_into_reference_field.neg.elisa" 'comprehension has no region to allocate in'
 
 if [[ "$failed" -gt 0 ]]; then
     echo "diagnostics smoke FAIL: $failed fixture(s) failed" >&2
