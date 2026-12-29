@@ -31,6 +31,7 @@ NAMES+=(
     operators/comparisons/container_equality
     pattern_matching/match_scrutinees_and_arms/cases_of_unnamed_values
     functions/calls/changes_in_taken_copies
+    types/optionals_and_null/optional_beside_value
     functions/calls/argument_count_of_function_values
 )
 EXPECTS+=(
@@ -63,5 +64,6 @@ EXPECTS+=(
     'compare texts by their views'
     'missing variants: Kind.Array, Kind.View'
     'this change of "total" is lost'
+    'variable "own" expects usize, got usize?'
     'function "act" expects 1 arguments, got 0'
 )
