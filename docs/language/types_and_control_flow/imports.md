@@ -26,6 +26,9 @@ The order is the same wherever the name is used: as a value, as a type, and in a
 argument. A default argument is read in the module where its function is declared, not where
 the function is called.
 
+Constants and types share this order. Where a module declares `const Shape` and the top of the file
+`enum Shape`, `Shape.member` reads the constant inside that module and names a variant everywhere else.
+
 ```elisa
 module Colors:
     public:

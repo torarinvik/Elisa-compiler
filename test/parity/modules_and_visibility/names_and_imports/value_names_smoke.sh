@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Which value a name means: a generic parameter hides every constant and global of its name, a
-# qualified name is the module's own, and a bare one is the nearest declaration or an import.
+# qualified name is the module's own, and a bare one is the nearest declaration or an import,
+# whether that is a constant or a type.
 # Each program checks itself and names the first wrong value by its exit code. Stage0 refuses
-# both programs (it compares array lengths by the parameter's name), so only Stage1 builds them.
+# the first two (it compares array lengths by the parameter's name), so only Stage1 builds them.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -17,7 +18,7 @@ RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-value-names.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-for program in generic_parameter_names nearest_value_wins; do
+for program in generic_parameter_names nearest_value_wins constant_or_type; do
     for optimization in O0 O2; do
         built="$WORK/$program-$optimization"
         ELISA_STAGE1_BIN="$STAGE1" \
@@ -41,5 +42,7 @@ refused() {
 }
 refused generic_range_length 'variable "made" expects usize[4], got darray[int]'
 refused generic_match_arm '"Size" is a constant that a local or a parameter of the same name hides here'
+refused private_constant_outside 'undefined identifier "Shape"'
+refused variant_behind_constant 'has no field "Round"'
 
-echo "value names smoke OK: generic parameters, qualified names, enclosing modules and imports"
+echo "value names smoke OK: generic parameters, qualified names, enclosing modules, imports, constants beside types"
