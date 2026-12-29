@@ -40,6 +40,11 @@ error, as is constant arithmetic whose result does not fit:
 check.elisa:5:11-21: integer literal 4294967301 does not fit in i32
 ```
 
+This holds for every width up to `i128` and `u128`, in decimal and in hexadecimal. A name without
+a type holds its literal as an `i64`: `limit = 9223372036854775808` is refused, and
+`limit: u64 = 9223372036854775808` is not. The conditions of a `static if` and the patterns of a
+`match` compare such numbers with all their digits. A member of a `const enum` has 64 bits.
+
 A literal also takes the type of the value it is computed or compared with: `value + 5000000000`
 and `value == 5000000000` are refused when `value` is an `i32`. Beside `&`, `|` and `^` a literal
 may fill the width whatever its sign, as in `value & 0xFFFFFFFF`, because no bit of it is lost.

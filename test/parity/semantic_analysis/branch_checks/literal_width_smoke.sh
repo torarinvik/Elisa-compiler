@@ -17,12 +17,12 @@ fail() { echo "FAIL $1" >&2; exit 1; }
 
 # The refusals in the report $1 as POSITION VALUE TYPE.
 refusals() {
-  sed -nE 's/^.*refused\.elisa:([0-9:-]+): .*integer literal (-?[0-9]+) does not fit in ([a-z0-9]+)$/\1 \2 \3/p' "$1" | sort
+  sed -nE 's/^.*refused\.elisa:([0-9:-]+): .*integer literal (-?[0-9a-fA-Fx]+) does not fit in (.+)$/\1 \2 \3/p' "$1" | sort
 }
 
 # Each refused literal as LINE VALUE: what the fixture says, then what the compiler says.
 for fixture in wide_refused refused; do
-  awk '/# cut -?[0-9]+$/ { print NR, $NF }' "$FIXTURES/$fixture.elisa" | sort >"$WORK/$fixture.expected.txt"
+  awk '/# cut -?[0-9a-fA-Fx]+$/ { print NR, $NF }' "$FIXTURES/$fixture.elisa" | sort >"$WORK/$fixture.expected.txt"
   [[ -s "$WORK/$fixture.expected.txt" ]] || fail "$fixture.elisa marks no literal"
   for mode in check header obj; do
     output=()

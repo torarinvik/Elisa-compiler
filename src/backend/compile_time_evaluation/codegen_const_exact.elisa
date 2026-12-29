@@ -1,0 +1,119 @@
+# Stage1 backend — conditions of a `static if` over numbers that the folder's 64 bits do not hold.
+# Each number is worked out in more bits than any two of them can fill, so no step loses a digit.
+# LLVM folds every step, since all its operands are constants.
+# Part of `module Backend` (see codegen.elisa).
+
+const module ExactInteger:
+    # Enough for the product of two numbers of KEPT_BITS.
+    WORKING_BITS: u32 = 260
+    # An `i128` and a `u128` both fit in this many bits with a sign.
+    KEPT_BITS: u32 = 129
+
+extend Backend:
+    private:
+        struct FoldedCondition:
+            known: bool
+            holds: bool
+
+        # Whether the condition EXPRESSION holds, where that is known while compiling.
+        def folded_condition(expression: Expr, structs: mutable StructTable&) -> FoldedCondition can[Abort.Panic, Memory.Allocate]:
+            is_folded: mutable bool = true
+            value: i64 = fold_const_expr(expression, structs, is_folded)
+            return FoldedCondition{known: true, holds: value != 0} if is_folded
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(structs.target.context)
+            condition: FoldedCondition = exact_condition(expression, structs, builder)
+            LLVMDisposeBuilder(builder)
+            condition
+
+        # The condition EXPRESSION, whose parts the folder is asked for where they are no comparison
+        # of integers.
+        def exact_condition(expression: Expr, structs: mutable StructTable&, builder: LLVMBuilderRef) -> FoldedCondition can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.Paren(inner, _): exact_condition(inner, structs, builder)
+                Expr.Unary(TokenKind.Not, operand, _):
+                    denied: FoldedCondition = exact_condition(operand, structs, builder)
+                    FoldedCondition{known: denied.known, holds: denied.known and not denied.holds}
+                Expr.Binary(left, operator, right, _) if operator == TokenKind.And or operator == TokenKind.Or:
+                    first: FoldedCondition = exact_condition(left, structs, builder)
+                    second: FoldedCondition = exact_condition(right, structs, builder)
+                    holds: bool = (first.holds and second.holds) if operator == TokenKind.And else (first.holds or second.holds)
+                    FoldedCondition{known: first.known and second.known, holds: holds}
+                Expr.Binary(left, operator, right, _):
+                    predicate: i32 = when operator:
+                        TokenKind.EqEq -> LLVMIntPredicate::EQ
+                        TokenKind.BangEq -> LLVMIntPredicate::NE
+                        TokenKind.Lt -> LLVMIntPredicate::SLT
+                        TokenKind.LtEq -> LLVMIntPredicate::SLE
+                        TokenKind.Gt -> LLVMIntPredicate::SGT
+                        TokenKind.GtEq -> LLVMIntPredicate::SGE
+                        _ -> 0
+                    return simply_folded(expression, structs) if predicate == 0
+                    first: LLVMValueRef = get exact_integer(left, structs, builder) else return simply_folded(expression, structs)
+                    second: LLVMValueRef = get exact_integer(right, structs, builder) else return simply_folded(expression, structs)
+                    FoldedCondition{known: true, holds: LLVMConstIntGetZExtValue(LLVMBuildICmp(builder, predicate, first, second, "exact.compared")) != 0}
+                _: simply_folded(expression, structs)
+
+        def simply_folded(expression: Expr, structs: mutable StructTable&) -> FoldedCondition can[Abort.Panic]:
+            is_folded: mutable bool = true
+            value: i64 = fold_const_expr(expression, structs, is_folded)
+            FoldedCondition{known: is_folded, holds: is_folded and value != 0}
+
+        # The integer EXPRESSION in WORKING_BITS, and null where it is none that is known or a step
+        # of it leaves 128 bits.
+        def exact_integer(expression: Expr, structs: mutable StructTable&, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic]:
+            working: LLVMTypeRef = LLVMIntTypeInContext(structs.target.context, ExactInteger::WORKING_BITS)
+            match expression:
+                Expr.IntLit(value, position):
+                    return llvm_constant_integer(working, value.u64(), 0) if not is_past_64_bits(value, position, structs)
+                    number: Parser::WideInteger = Parser::wide_integer_value(wide_literal_digits(position, structs))
+                    return null if not number.fits
+                    whole_integer(number, working, builder)
+                Expr.Paren(inner, _): exact_integer(inner, structs, builder)
+                Expr.Unary(TokenKind.Minus, operand, _):
+                    negated: LLVMValueRef = get exact_integer(operand, structs, builder) else return null
+                    LLVMBuildSub(builder, llvm_constant_integer(working, 0, 0), negated, "exact.negated")
+                Expr.Binary(left, operator, right, _) if operator in {TokenKind.Plus, TokenKind.Minus, TokenKind.Star}:
+                    first: LLVMValueRef = get exact_integer(left, structs, builder) else return null
+                    second: LLVMValueRef = get exact_integer(right, structs, builder) else return null
+                    worked_out: LLVMValueRef = when operator:
+                        TokenKind.Plus -> LLVMBuildAdd(builder, first, second, "exact.sum")
+                        TokenKind.Minus -> LLVMBuildSub(builder, first, second, "exact.difference")
+                        _ -> LLVMBuildMul(builder, first, second, "exact.product")
+                    return null if not fits_in_bits(worked_out, ExactInteger::KEPT_BITS, true, structs, builder)
+                    worked_out
+                Expr.Call(Expr.Field(operand, conversion, _), arguments, _, _):
+                    converted: ValueType = scalar_type_of_name(conversion, structs.target.target_pointer_bits)
+                    return null if arguments.count != 0 or not is_integer_type(converted)
+                    value: LLVMValueRef = get exact_integer(operand, structs, builder) else return null
+                    # A conversion that is written out keeps the bits that fit.
+                    kept_bits(value, converted.bits, converted.kind == TypeKind.Signed, structs, builder)
+                Expr.Ident(name, _): exact_named_constant(const_index_of(structs, name), structs, builder)
+                Expr.Scope(Expr.Ident(module_name, _), name, _): exact_named_constant(const_index_of_in(structs, const_scope_owner(structs, module_name), name), structs, builder)
+                _: null
+
+        # The integer constant in ROW in WORKING_BITS, and null where ROW is no such constant.
+        def exact_named_constant(row: i64, structs: mutable StructTable&, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic]:
+            return null if row < 0
+            held: ValueType = copied_type(structs.constants.const_types[row.usize()])
+            return null if not is_integer_type(held)
+            is_signed: bool = held.kind == TypeKind.Signed
+            if written_constant(row, structs) is constant:
+                reader: ReaderPlace = enter_declaration(structs, constant.owner)
+                written: LLVMValueRef? = exact_integer(constant.initializer, structs, builder)
+                leave_declaration(structs, reader)
+                value: LLVMValueRef = get written else return null
+                return null if not fits_in_bits(value, held.bits, is_signed, structs, builder)
+                return value
+            return null if not structs.constants.const_resolved[row.usize()]
+            working: LLVMTypeRef = LLVMIntTypeInContext(structs.target.context, ExactInteger::WORKING_BITS)
+            llvm_constant_integer(working, structs.constants.const_values[row.usize()].u64(), 1 if is_signed else 0)
+
+        # What an integer of BITS bits keeps of the constant VALUE.
+        def kept_bits(value: LLVMValueRef, bits: u32, is_signed: bool, structs: StructTable&, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic]:
+            narrowed: LLVMValueRef = LLVMBuildTrunc(builder, value, LLVMIntTypeInContext(structs.target.context, bits), "exact.kept")
+            LLVMBuildIntCast2(builder, narrowed, LLVMTypeOf(value), 1 if is_signed else 0, "exact.widened")
+
+        # Whether an integer of BITS bits holds the constant VALUE.
+        def fits_in_bits(value: LLVMValueRef, bits: u32, is_signed: bool, structs: StructTable&, builder: LLVMBuilderRef) -> bool can[Abort.Panic]:
+            kept: LLVMValueRef = kept_bits(value, bits, is_signed, structs, builder)
+            LLVMConstIntGetZExtValue(LLVMBuildICmp(builder, LLVMIntPredicate::EQ, kept, value, "exact.same")) != 0

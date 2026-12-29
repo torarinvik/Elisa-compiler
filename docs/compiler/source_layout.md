@@ -126,7 +126,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `type_checks/calls` | 19 | Call arguments and callees: argument types (extern parameters included), named and forwarded arguments, overloads, UFCS method calls and calls on values that are not functions. |
 | `type_checks/collections` | 17 | Container literals and builtins: element, key and value types, array arity and shapes, set and dict key rules, and `clone` and `copy`. |
 | `type_checks/fields_and_indexing` | 11 | Field access, indexing and struct construction on values whose type cannot support them. |
-| `type_checks/integer_ranges` | 16 | Integer constants that do not fit their type: literal and cast overflow, impossible comparisons, negative indexes and const-enum value ranges. |
+| `type_checks/integer_ranges` | 22 | Integer constants that do not fit their type: literal and cast overflow, impossible comparisons, negative indexes and const-enum value ranges. |
 | `type_checks/operators` | 19 | Operator operands of the wrong type, and constant operands that make an operation invalid such as division by zero or out-of-range shifts. |
 | `type_checks/slice_stores` | 5 | Stores into a slice, `target[low:high] <- source`: what may be stored, equal lengths, and values that read elements already replaced. |
 | `type_checks/void_and_zeroed_values` | 15 | Values that can never be used: a void result in a value position, and a `zeroed` value where zero is not a valid value of the type. |
@@ -138,7 +138,7 @@ Lowers checked programs to LLVM IR. `codegen.elisa` is the hub; files left at th
 | Folder | Files | Responsible for |
 |---|---|---|
 | `calls` | 11 | Emitting calls: direct, named, receiver and indexed calls, constructor-style store calls, call expressions, atomic runtime calls, and store-capturing `submit`. |
-| `compile_time_evaluation` | 16 | Work done at compile time: constant folding, constants wider than the folder, constant globals, constant dicts, capacity expressions, the target-dependent `static if` selection, and a late pass that folds comparisons against constant local arrays. |
+| `compile_time_evaluation` | 18 | Work done at compile time: constant folding, constants wider than the folder, conditions on them, constant globals, constant dicts, capacity expressions, the target-dependent `static if` selection, and a late pass that folds comparisons against constant local arrays. |
 | `containers` | 11 | Container operations: darray push and growth, dict and set methods, list, dict and set comprehensions, quantifiers over darrays, the loop forms of folds, comprehensions and `count` queries over sources without positions, and the string-view and C-string bridges. |
 | `declarations` | 20 | Declaring functions in LLVM: signatures and their ABI facts, extern declarations, the object symbols of functions that go by names of C functions, decorators, parameter attributes with the disjointness proof behind noalias, declaration hoisting, and the value-threading rewrite of owned-in, owned-out functions. |
 | `easm` | 9 | The EASM model and its parser: the typed records for EASM, the verified assembly surface that is lowered to LLVM inline assembly, plus the text and operand scanning that builds them. |
