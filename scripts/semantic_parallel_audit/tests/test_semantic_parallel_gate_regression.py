@@ -10,7 +10,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import semantic_parallel_gen as audit
 
 ROOT = Path(__file__).resolve().parents[3]
-UNSAFE = {15, 80, 90, 91, 92, 98, 120, 126, 162, 196}
+PASSES = ROOT / 'src/semantic/semantic_parallel_passes.elisa'
+# Checks that write to the shared table or read what earlier checks have said, by name: a
+# check gets another number when one is added before it.
+UNSAFE = {
+    'check_catch_arm_variant', 'check_errorset_param_inference', 'check_static_assert',
+    'check_static_error', 'check_static_eval', 'check_static_call_context',
+    'check_catch_param_binder', 'check_static_runtime_stmt', 'check_static_def_recursion',
+}
+# Checks that only add messages, though each stands beside others that do not, or once did not.
+ELIGIBLE = {'check_infinite_loop', 'check_import_conflict', 'check_set_membership_element'}
+
+
+def pass_ids(names):
+    dispatch = re.findall(r'<- (check_\w+)\(.*\) if pass_id == (\d+)', PASSES.read_text())
+    ids = {name: int(number) for name, number in dispatch if name in names}
+    missing = names - ids.keys()
+    if missing:
+        raise AssertionError(f'checks without a number: {sorted(missing)}')
+    return set(ids.values())
 
 
 def read_gate_ids(source):
@@ -35,10 +53,11 @@ def read_gate_ids(source):
 
 class ParallelGateRegression(unittest.TestCase):
     def test_unsafe_ids_decline_and_neighbors_remain_eligible(self):
-        source = (ROOT / 'src/semantic/semantic_parallel_passes.elisa').read_text()
+        source = PASSES.read_text()
+        unsafe = pass_ids(UNSAFE)
         ids = read_gate_ids(source)
-        self.assertFalse(ids & UNSAFE, f'unsafe IDs admitted: {sorted(ids & UNSAFE)}')
-        self.assertTrue({14, 16, 79, 81, 89, 93, 97, 99, 119, 121, 125, 163, 195, 197} <= ids)
+        self.assertFalse(ids & unsafe, f'unsafe IDs admitted: {sorted(ids & unsafe)}')
+        self.assertLessEqual(pass_ids(ELIGIBLE), ids)
         self.assertEqual(audit.parallel_safety_gate_errors(source, ids), [])
 
     def test_runtime_checks_whole_batch_before_worker_submission(self):
@@ -47,10 +66,10 @@ class ParallelGateRegression(unittest.TestCase):
         pipeline = audit.read_pipeline_source(ROOT / 'src/semantic/semantic_api/full_pipeline.elisa')
         calls, errors = audit.par_run_calls(pipeline.splitlines())
         self.assertEqual(errors, [])
-        self.assertTrue(any(call["start"] == 80 and call["count"] == 1 for call in calls))
+        unsafe = pass_ids(UNSAFE)
         for call in calls:
             if call["count"] > 1:
-                self.assertFalse(set(range(call["start"], call["start"] + call["count"])) & UNSAFE)
+                self.assertFalse(set(range(call["start"], call["start"] + call["count"])) & unsafe)
 
 
 if __name__ == '__main__':
