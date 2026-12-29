@@ -20,6 +20,13 @@ class SemanticParallelFlowTests(unittest.TestCase):
         }), "u32")
         self.assertEqual(audit.local_path_expression_type("local", source, {}), "Other")
 
+    def test_patterns_nested_in_an_is_test_build_no_nodes(self):
+        nested = 'written is Expr.Index(Expr.Ident("darray", _), Ast::Expr.Ident("u8", _), _)'
+        self.assertEqual(audit.ast_constructions(nested), [])
+        self.assertEqual(audit.ast_constructions(nested.replace(" is ", " is not ")), [])
+        self.assertEqual(audit.ast_constructions(nested + " and same(written, Expr.Int(1, line))"), ["Expr.Int"])
+        self.assertEqual(audit.ast_constructions('Expr.Paren(Expr.Ident("u8", line), line)'), ["Expr.Paren", "Expr.Ident"])
+
     def test_parallel_runtime_gate_must_precede_worker_submission(self):
         runtime = (
             "        def par_pass_run[@pool](first: u32, count: u32) -> void:\n"

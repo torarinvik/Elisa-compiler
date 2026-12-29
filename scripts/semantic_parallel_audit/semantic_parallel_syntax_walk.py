@@ -180,16 +180,22 @@ def match_arm_body(_services, line):
 
 def ast_constructions(_services, text):
     """AST node constructions in a body: a variant of the AST hierarchy used as a VALUE, not as
-    a `match` arm pattern or an `is` test. Building a node grows the AST store, which the worker
-    threads share; stage0 rejects the same thing in the seed (a submitted worker may only read)."""
+    a `match` arm pattern or an `is` test, with the patterns nested in it. Building a node grows
+    the AST store, which the worker threads share; stage0 rejects the same thing in the seed (a submitted worker may only read)."""
     found = []
     for line in text.split("\n"):
         arm_value = _services['match_arm_body'](line)
         if arm_value is not None:
             line = arm_value
+        pattern_end = 0
         for m in _services['AST_VARIANT_RE'].finditer(line):
+            if m.start() < pattern_end:
+                continue
             before = line[:m.start()]
             if re.search(r"\bis\s+(?:not\s+)?$", before):
+                if line.startswith("(", m.end()):
+                    closing = _services['matching_delimiter'](line, m.end())
+                    pattern_end = m.end() if closing is None else closing
                 continue
             found.append("%s.%s" % (m.group(1), m.group(2)))
     return found
