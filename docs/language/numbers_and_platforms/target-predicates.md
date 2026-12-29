@@ -24,6 +24,12 @@ alias, const or function declared in several branches has the definition of the 
 branch, whichever branch comes first in the file, at top level and inside a module's
 `public:` and `private:` sections. Chains use `static elif` and `static else`.
 
+A condition takes integers of every width, constants of them, target predicates, comparisons and
+`and`, `or`, `not`. A name that nothing declares is an error in any condition. A condition that the
+compiler cannot work out, such as one on a float, a text or a call, stops the build; it never counts
+as false. A condition is not asked for after the branch that is taken, or inside a branch that is
+left out.
+
 ## The predicates
 
 Each predicate is a constant that is true (1) or false (0) for the target.
