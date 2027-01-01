@@ -58,6 +58,10 @@ construction. A slice on its own continues to borrow the original storage.
 
 - Scalars, `sview`, `cstr` and packed enum handles are copied as they are.
 - `darray`, fixed arrays, optionals and error unions are copied element by element.
+- A `dict` and a `set` get entries of their own, and so does what the entries hold.
+- An enum is copied with the lists and dicts of its case. An enum that holds itself is packed, so its
+  handle is copied as it is.
+- A struct that holds itself, as `struct Link: others: darray[Link]` does, is copied to the end.
 - Cloning a `view[T]` gives an owned `darray[T]`.
 - **Structs and tuples clone automatically, field by field, when every field can be
   cloned.** No derive or protocol is needed.
@@ -69,7 +73,8 @@ construction. A slice on its own continues to borrow the original storage.
 clone cannot clone Handle& into Handle in v1
 ```
 
-- References, function values and value enums cannot be cloned yet.
+- A `Deque`, and a struct that holds one, cannot be cloned yet.
+- References and function values cannot be cloned yet. Inside a struct they are copied as they are.
 
 ## Names
 

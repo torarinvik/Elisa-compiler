@@ -1,0 +1,182 @@
+# Stage1 backend — what clone() copies behind a value: the entries of a dict or a set, and the lists
+# in the case of an enum. Part of `module Backend` (see codegen.elisa).
+#
+# A dict is an address of its entries, a few numbers and a region. Copied as it is, both dicts have
+# the same entries, and a change of one shows in the other. So the copy gets places of its own.
+#
+# An element or an entry that holds memory itself is copied by a function of its type. A struct may
+# hold itself, as `struct Link: others: darray[Link]` does, and its function then calls itself.
+extend Backend:
+    private:
+        # Where the library has these in DynDict and DynSet.
+        const TABLE_ITEMS: u32 = 0
+        const TABLE_CAPACITY: u32 = 3
+        const TABLE_REGION: u32 = 4
+        # The state of a place in a table that holds an entry.
+        const OCCUPIED_PLACE: u64 = 1
+
+        const CLONE_WITHOUT_COPY: sview = "`clone()` has no copy of a part of this value, such as a Deque"
+
+        # The function of a type that could not be written.
+        const FAILED_CLONE: cstr = "elisa.clone.failed"
+
+        # The type of the places of TABLE, a dict or a set: its entry and whether there is one.
+        def table_place_type(table: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            items: ValueType = copied_type(structs.records.field_types[structs.records.field_start[table.bits.usize()]])
+            return unmodeled_type() if items.kind != TypeKind.Optional
+            place: ValueType = copied_type(ref_target_of(optional_payload_of(items, structs), structs))
+            return place if place.kind == TypeKind.Struct
+            # A program without the library has a dict whose header does not tell the type.
+            base: mutable sview = ""
+            first: mutable usize = 0
+            count: mutable usize = 0
+            return unmodeled_type() if not generic_struct_instantiation_of(structs, table, &base, &first, &count) or count != 2
+            key: ValueType = copied_type(structs.generics.generic_struct_inst_args[first])
+            value: ValueType = copied_type(structs.generics.generic_struct_inst_args[first + 1])
+            synthesize_dict_iteration_bucket(key, value, structs)
+
+        # Whether a copy of the bits of VALUE_TYPE shares no memory that a clone must have for itself.
+        def is_cloned_by_bits(value_type: ValueType, structs: mutable StructTable&, runtime: Runtime&) -> bool can[Abort.Panic, Memory.Allocate]:
+            is_number: bool = value_type.kind == TypeKind.Signed or value_type.kind == TypeKind.Unsigned or value_type.kind == TypeKind.Float or value_type.kind == TypeKind.Bool
+            is_number or (not runtime.clone_copies_views and not value_type_owns_region_storage(value_type, structs, 0) and not holds_deque(value_type, structs))
+
+        def is_deque(value_type: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            synthesized_struct_base_is(structs, value_type, "Deque")
+
+        # Whether VALUE_TYPE has a Deque in itself or in a field. One in a list or an enum is met when
+        # that is copied.
+        def holds_deque(value_type: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            return true if is_deque(value_type, structs)
+            return false if value_type.kind != TypeKind.Struct
+            first: usize = structs.records.field_start[value_type.bits.usize()]
+            any field in first..<first + structs.records.field_count[value_type.bits.usize()] where holds_deque(structs.records.field_types[field], structs)
+
+        # The copy of TABLE, a dict or a set of TABLE_TYPE, with places of its own. Removed entries keep
+        # their marks, so every entry is found where it was.
+        def emit_clone_table_value(table: LLVMValueRef, table_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            place_type: ValueType = table_place_type(table_type, structs)
+            return null if place_type.kind != TypeKind.Struct
+            layout: LLVMTypeRef = llvm_type_of(table_type, structs, ctx)
+            place_layout: LLVMTypeRef = llvm_type_of(place_type, structs, ctx)
+            size_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            result_slot: LLVMValueRef = build_entry_alloca(builder, layout, "clone.table")
+            _ = LLVMBuildStore(builder, table, result_slot)
+            items: LLVMValueRef = LLVMBuildExtractValue(builder, table, TABLE_ITEMS, "clone.table.items")
+            capacity: LLVMValueRef = darray_size_value_i64(LLVMBuildExtractValue(builder, table, TABLE_CAPACITY, "clone.table.capacity"), ctx, builder, "clone.table.capacity.i64")
+            has_places: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::NE, capacity, llvm_constant_integer(size_type, 0, 0), "clone.table.any")
+            after: LLVMBasicBlockRef = enter_where_present(has_places, ctx, builder)
+            byte_count: LLVMValueRef = get emit_checked_reserve_binary(capacity, element_stride(place_type, structs, ctx), true, m, ctx, builder, structs.target.target_pointer_bits) else return null
+            arguments: mutable darray[LLVMValueRef] = [runtime.arena, runtime_size_argument(byte_count, ctx, builder, structs.target.target_pointer_bits)]
+            places: LLVMValueRef = LLVMBuildCall2(builder, runtime.arena_alloc_type, (runtime.arena_alloc can Global{Read,Write}), (&arguments[0]).cast[void&], 2, "clone.table.alloc")
+            _ = LLVMBuildMemCpy(builder, places, 1, items, 1, byte_count)
+            if not is_cloned_by_bits(place_type, structs, runtime):
+                return null if not (emit_clone_table_entries(places, capacity, place_type, place_layout, structs, runtime, m, ctx, builder) can Global{Read,Write})
+            _ = LLVMBuildStore(builder, places, LLVMBuildStructGEP2(builder, layout, result_slot, TABLE_ITEMS, "clone.table.items.out"))
+            _ = LLVMBuildStore(builder, runtime.arena, LLVMBuildStructGEP2(builder, layout, result_slot, TABLE_REGION, "clone.table.region.out"))
+            _ = LLVMBuildBr(builder, after)
+            LLVMPositionBuilderAtEnd(builder, after)
+            LLVMBuildLoad2(builder, layout, result_slot, "clone.table.out")
+
+        # Gives each entry in the CAPACITY places at PLACES, which still shares its memory with the first
+        # table, a copy of that. False where the entry has none.
+        def emit_clone_table_entries(places: LLVMValueRef, capacity: LLVMValueRef, place_type: ValueType, place_layout: LLVMTypeRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            size_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            index_slot: LLVMValueRef = build_entry_alloca(builder, size_type, "clone.table.index")
+            _ = LLVMBuildStore(builder, llvm_constant_integer(size_type, 0, 0), index_slot)
+            turn: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.table.turn")
+            body: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.table.body")
+            done: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.table.done")
+            _ = LLVMBuildBr(builder, turn)
+            LLVMPositionBuilderAtEnd(builder, turn)
+            index: LLVMValueRef = LLVMBuildLoad2(builder, size_type, index_slot, "clone.table.index.load")
+            _ = LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntPredicate::ULT, index, capacity, "clone.table.more"), body, done)
+            LLVMPositionBuilderAtEnd(builder, body)
+            _ = LLVMBuildStore(builder, LLVMBuildAdd(builder, index, llvm_constant_integer(size_type, 1, 0), "clone.table.next"), index_slot)
+            indices: mutable darray[LLVMValueRef] = [index]
+            place: LLVMValueRef = LLVMBuildGEP2(builder, place_layout, places, (&indices[0]).cast[void&], 1, "clone.table.place")
+            held: LLVMValueRef = LLVMBuildLoad2(builder, place_layout, place, "clone.table.entry")
+            state: LLVMValueRef = LLVMBuildExtractValue(builder, held, (structs.records.field_count[place_type.bits.usize()] - 1).u32(), "clone.table.state")
+            is_occupied: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, state, llvm_constant_integer(LLVMTypeOf(state), OCCUPIED_PLACE, 0), "clone.table.occupied")
+            after: LLVMBasicBlockRef = enter_where_present(is_occupied, ctx, builder)
+            copied: LLVMValueRef = get (emit_clone_part(held, place_type, structs, runtime, m, ctx, builder) can Global{Read,Write}) else return false
+            _ = LLVMBuildStore(builder, copied, place)
+            _ = LLVMBuildBr(builder, after)
+            LLVMPositionBuilderAtEnd(builder, after)
+            _ = LLVMBuildBr(builder, turn)
+            LLVMPositionBuilderAtEnd(builder, done)
+            true
+
+        # The copy of an enum VALUE: where its case holds memory, that is copied in its place.
+        def emit_clone_enum_value(value: LLVMValueRef, enumeration: ValueType, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return value if is_cloned_by_bits(enumeration, structs, runtime)
+            layout: LLVMTypeRef = llvm_type_of(enumeration, structs, ctx)
+            result_slot: LLVMValueRef = build_entry_alloca(builder, layout, "clone.enum")
+            _ = LLVMBuildStore(builder, value, result_slot)
+            payloads: LLVMValueRef = LLVMBuildStructGEP2(builder, layout, result_slot, 1, "clone.enum.payloads")
+            for variant in variants_with_fields(enumeration, structs):
+                types: darray[ValueType] = [copied_type(payload) for payload in payload_types(variant.slot, structs)]
+                continue if not (any payload in types where not is_cloned_by_bits(payload, structs, runtime))
+                after: LLVMBasicBlockRef = enter_where_variant(value, variant, ctx, builder)
+                variant_layout: LLVMTypeRef = penum_field_tuple_type(variant.slot, structs, ctx)
+                for number, payload in types.enumerate():
+                    continue if is_cloned_by_bits(payload, structs, runtime)
+                    place: LLVMValueRef = LLVMBuildStructGEP2(builder, variant_layout, payloads, number.u32(), "clone.enum.place")
+                    held: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(payload, structs, ctx), place, "clone.enum.held")
+                    copied: LLVMValueRef = get (emit_clone_aggregate_value(held, payload, payload, structs, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    _ = LLVMBuildStore(builder, copied, place)
+                _ = LLVMBuildBr(builder, after)
+                LLVMPositionBuilderAtEnd(builder, after)
+            LLVMBuildLoad2(builder, layout, result_slot, "clone.enum.out")
+
+        # The copy of VALUE, an element of a list or an entry of a table. One that holds memory is copied
+        # by a function of its type.
+        def emit_clone_part(value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return (emit_clone_aggregate_value(value, value_type, value_type, structs, runtime, m, ctx, builder) can Global{Read,Write}) if not value_type_owns_region_storage(value_type, structs, 0)
+            helper: LLVMValueRef = get (clone_function(value_type, structs, runtime, m, ctx) can Global{Read,Write}) else return null
+            layout: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+            slot: LLVMValueRef = build_entry_alloca(builder, layout, "clone.part")
+            _ = LLVMBuildStore(builder, value, slot)
+            arguments: mutable darray[LLVMValueRef] = [slot, runtime.arena]
+            _ = LLVMBuildCall2(builder, clone_function_type(ctx), helper, (&arguments[0]).cast[void&], 2, "")
+            LLVMBuildLoad2(builder, layout, slot, "clone.part.out")
+
+        def clone_function_type(ctx: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            parameters: darray[LLVMTypeRef] = [pointer, pointer]
+            LLVMFunctionType(LLVMVoidTypeInContext(ctx), (&parameters[0]).cast[void&], 2, 0)
+
+        # The function that replaces the value of VALUE_TYPE at its first argument by a copy in the region
+        # of its second. It is written once in a module, and found by its name while it is being written.
+        def clone_function(value_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name: mutable darray[u8] = []
+            name.extend("elisa.clone.")
+            _ = dbg_push_int(name, value_type.kind.u32())
+            name.extend(".")
+            _ = dbg_push_int(name, value_type.bits)
+            name.extend(".views") if runtime.clone_copies_views
+            name.push(0)
+            name_text: cstr = (&name[0]).cast[cstr]
+            if LLVMGetNamedFunction(m, name_text) is written:
+                return written
+            helper: LLVMValueRef = LLVMAddFunction(m, name_text, clone_function_type(ctx))
+            LLVMSetLinkage(helper, 8)
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, helper, "entry"))
+            copying: mutable Runtime = copied_runtime(runtime)
+            copying.arena <- LLVMGetParam(helper, 1)
+            copying.owns_arena <- false
+            copying.rehome_fns <- []
+            global_rehome_set_scratch(&copying, null)
+            slot: LLVMValueRef = LLVMGetParam(helper, 0)
+            value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(value_type, structs, ctx), slot, "clone.value")
+            copied: LLVMValueRef? = emit_clone_aggregate_value(value, value_type, value_type, structs, copying, m, ctx, builder) can Global{Read,Write}
+            if copied is made:
+                _ = LLVMBuildStore(builder, made, slot)
+                _ = LLVMBuildRetVoid(builder)
+            else:
+                # The program is refused. No later clone may find this function under the name.
+                _ = LLVMBuildUnreachable(builder)
+                LLVMSetValueName2(helper, FAILED_CLONE, 18)
+            LLVMDisposeBuilder(builder)
+            helper if copied != null else null
