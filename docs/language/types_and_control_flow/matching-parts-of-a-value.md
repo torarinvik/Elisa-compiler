@@ -61,6 +61,28 @@ name that a pattern cannot compare with is refused, so that no arm takes every v
 The first arm of a `catch` names the result, and may use the name of any type for it. The other arms
 may name an error by its bare variant, also where a constant has that name.
 
+## Enums that extend another one
+
+Every value of `enum Child is Base` is a `Base`. The other way needs a test, for a `Base` may be a case
+that `Child` does not have:
+
+```elisa
+def rank(value: Child) -> i64: ...
+
+def ranked(value: Base) -> i64:
+    return rank(value) if value is Child
+    0
+
+def matched(value: Base) -> i64:
+    match value:
+        Child other: rank(other)
+        _: 0
+```
+
+`value is Child.Green`, `value == Child.Green` and the arm `Child.Green:` show as much. The test counts
+for a local or a field until that is given another value, and after an `if` only where both ways have
+it. Without a test the value is refused, and the refusal names the cases that do not fit.
+
 ## Complete matches
 
 A `match` over an enum names every case or ends with `_:`. That holds for any value of the enum: a
