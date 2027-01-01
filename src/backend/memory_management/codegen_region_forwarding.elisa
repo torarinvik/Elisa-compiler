@@ -446,15 +446,22 @@ extend Backend:
 
 
 
-        # Whether a store into TARGET can keep region storage alive: a darray place, or a
-        # place whose type owns region storage (a struct holding darrays). A scalar member
-        # write is not growth of the containing struct.
+        # The type of the place TARGET, if storage can be kept there: a darray, or a part of
+        # something. Unmodeled for a name of another type.
+        def region_store_target_type(target: Expr, store_scope: mutable Scope&, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            grown: ValueType = darray_type_behind_expr(target, store_scope, structs)
+            return grown if grown.kind == TypeKind.DArray
+            return unmodeled_type() if not (target is Expr.Field(_, _, _) or target is Expr.Index(_, _, _))
+            struct_chain_type(target, store_scope, structs)
+
+        # Whether a store into a place of PLACE_TYPE can keep region storage alive. A scalar
+        # member write is not growth of the containing struct.
+        def region_place_owns_storage(place_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            stored: ValueType = ref_target_of(place_type, structs) if place_type.kind == TypeKind.Ref else copied_type(place_type)
+            value_type_returns_caller_region(stored, structs)
+
         def region_store_target_owns_storage(target: Expr, store_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
-            return true if darray_type_behind_expr(target, store_scope, structs).kind == TypeKind.DArray
-            return false if not (target is Expr.Field(_, _, _) or target is Expr.Index(_, _, _))
-            target_type: mutable ValueType = struct_chain_type(target, store_scope, structs)
-            target_type <- ref_target_of(target_type, structs) if target_type.kind == TypeKind.Ref
-            value_type_returns_caller_region(target_type, structs)
+            region_place_owns_storage(region_store_target_type(target, store_scope, structs), structs)
 
         # A stored value that may carry storage from THIS function's arena: a named local
         # (not a parameter, whose storage the caller already owns) or a part of one, a
@@ -474,6 +481,11 @@ extend Backend:
                 return store_entries.count > 0
             if value is Expr.Tuple(store_parts, _):
                 return any part in store_parts where region_store_value_allocates(part, params)
+            # A struct put together inside a tuple or as the base of another one.
+            if value is Expr.Construct(_, store_fields, _):
+                return any field in store_fields where region_store_value_allocates(field.value, params)
+            if value is Expr.RecordUpdate(store_base, store_fields, _):
+                return region_store_value_allocates(store_base, params) or (any field in store_fields where region_store_value_allocates(field.value, params))
             # A block can grow a loop accumulator or a shadowing local
             # before yielding it. Its tail name alone cannot prove that
             # the backing storage came from the caller.
@@ -489,23 +501,31 @@ extend Backend:
             return true if value is Expr.Comprehension(_, _, _, _, _, _)
             any yielded in Ast::yielded_values(value) where region_store_value_allocates(yielded, params)
 
-        # Whether `TARGET <- VALUE` can keep storage of THIS function's arena alive. A struct
-        # literal keeps what its fields do, so each is taken for a store in that field:
-        # `check.result <- Result{code: 1, file: file.clone()}` stores a clone in
-        # `check.result.file`, and nothing in `check.result.code`.
+        # Whether `TARGET <- VALUE` can keep storage of THIS function's arena alive.
         def region_store_keeps_fresh_storage(target: Expr, value: Expr, params: darray[ParamDecl]&, store_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
-            can Abort.Panic, Memory.Allocate:
-                match value:
-                    Expr.Construct(_, fields, position):
-                        return any field in fields where region_store_keeps_fresh_storage((Expr.Field(target, field.name, position)), field.value, params, store_scope, structs)
-                    Expr.RecordUpdate(base, fields, position):
-                        return true if region_store_keeps_fresh_storage(target, base, params, store_scope, structs)
-                        return any field in fields where region_store_keeps_fresh_storage((Expr.Field(target, field.name, position)), field.value, params, store_scope, structs)
-                    _:
-                        yielded_values: darray[Expr] = Ast::yielded_values(value)
-                        if yielded_values.count > 0:
-                            return any yielded in yielded_values where region_store_keeps_fresh_storage(target, yielded, params, store_scope, structs)
-                        return region_store_value_allocates(value, params) and region_store_target_owns_storage(target, store_scope, structs)
+            region_value_keeps_fresh_storage(region_store_target_type(target, store_scope, structs), value, params, structs)
+
+        # Whether VALUE, stored in a place of PLACE_TYPE, can keep storage of THIS function's arena
+        # alive. A struct literal keeps what its fields do, so each is taken for a store in that
+        # field: `check.result <- Result{code: 1, file: file.clone()}` stores a clone in
+        # `check.result.file`, and nothing in `check.result.code`. The place may be an optional of
+        # the struct, whose fields no program can name before it has tested it.
+        def region_value_keeps_fresh_storage(place_type: ValueType, value: Expr, params: darray[ParamDecl]&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Construct(_, fields, _):
+                    region_fields_keep_fresh_storage(place_type, fields, params, structs)
+                Expr.RecordUpdate(base, fields, _):
+                    region_value_keeps_fresh_storage(place_type, base, params, structs) or region_fields_keep_fresh_storage(place_type, fields, params, structs)
+                _:
+                    yielded_values: darray[Expr] = Ast::yielded_values(value)
+                    if yielded_values.count > 0:
+                        return any yielded in yielded_values where region_value_keeps_fresh_storage(place_type, yielded, params, structs)
+                    region_store_value_allocates(value, params) and region_place_owns_storage(place_type, structs)
+
+        def region_fields_keep_fresh_storage(place_type: ValueType, fields: darray[FieldInit]&, params: darray[ParamDecl]&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            holder: ValueType = ref_target_of(place_type, structs) if place_type.kind == TypeKind.Ref else copied_type(place_type)
+            for position, field in fields.enumerate() |structs, keeps: bool = false| -> keeps:
+                keeps <- keeps or region_value_keeps_fresh_storage(placement_field_type(holder, field.name, position.i64(), structs), field.value, params, structs)
 
         # A generic effect operation (`Sink[T].put(out, v)`) lowers at EMIT time to a direct
         # call of the selected handler operation (lower_static_effect_call), with the
