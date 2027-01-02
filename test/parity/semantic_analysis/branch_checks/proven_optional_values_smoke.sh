@@ -119,14 +119,15 @@ check_refused stage1 changed_in_loop_refused
 check_refused stage1 changed_reference_refused
 check_refused stage1 changed_value_refused
 check_refused stage1 named_null_tests_refused
+check_refused stage1 changed_before_branch_refused
+check_refused stage1 changed_in_branch_refused
 
 # The checker leaves these to the backend, which declines each function but `main`.
-for fixture in changed_in_value_loop_refused changed_before_branch_refused changed_in_branch_refused; do
-    log="$WORK/$fixture.stage1.log"
-    compile_object stage1 "$fixture" && fail "stage1 accepted an optional of $fixture that may be empty"
-    for function in $(grep -o '^def [a-z_]*' "$FIXTURES/$fixture.elisa" | cut -d' ' -f2 | grep -vx main); do
-        grep -q "declined .*$function@" "$log" || fail "stage1 did not decline $function: $(cat "$log")"
-    done
+fixture=changed_in_value_loop_refused
+log="$WORK/$fixture.stage1.log"
+compile_object stage1 "$fixture" && fail "stage1 accepted an optional of $fixture that may be empty"
+for function in $(grep -o '^def [a-z_]*' "$FIXTURES/$fixture.elisa" | cut -d' ' -f2 | grep -vx main); do
+    grep -q "declined .*$function@" "$log" || fail "stage1 did not decline $function: $(cat "$log")"
 done
 
 refused_count="$(cat "$FIXTURES"/*_refused.elisa | grep '^def ' | grep -c '_refused(')"

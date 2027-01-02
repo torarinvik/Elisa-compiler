@@ -419,7 +419,7 @@ EXPECTS=(
     "shift count is negative"
     "match arm guard must be bool, got i64"
     "operator requires numeric operands"
-    "shift count is out of range for every integer width (valid range 0..63)"
+    "shift count is out of range for i64 (valid range 0..63)"
     "for loop range requires integral bounds, got f64 and int"
     "redundant arithmetic: the literal operand makes this operation a no-op or a constant"
     "redundant comparison to a boolean literal; use the value (or its negation) directly"

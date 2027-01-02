@@ -314,7 +314,7 @@ echo "-- shift_match_guards --"
 guard_pos="$FIXTURES/pattern_matching/patterns/shift_match_guards.pos.elisa"
 guard_neg="$FIXTURES/pattern_matching/patterns/shift_match_guards.neg.elisa"
 guard_expectations=(
-    "shift count is out of range for every integer width (valid range 0..63)"
+    "shift count is out of range for i64 (valid range 0..63)"
     "shift count is negative"
     "shift by zero has no effect"
     "operator requires numeric operands"

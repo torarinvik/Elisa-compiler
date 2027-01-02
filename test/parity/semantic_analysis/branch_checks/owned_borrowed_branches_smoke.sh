@@ -96,12 +96,12 @@ expect_return narrowed_collection_run 36
 expect_return value_beside_optional_run 0
 expect_return proven_optional_run 0
 
-# Stage1's backend declines each function; its checker does not name these yet.
+# Stage1's checker names the line of each such read, one in each function.
 unproven=unproven_optional_refused
 compile_object stage0 "$unproven" && fail "stage0 read an optional that may be empty"
 compile_object stage1 "$unproven" && fail "stage1 read an optional that may be empty"
-for function in never_tested tested_elsewhere given_another_value; do
-    grep -q "declined 3:.*$function@" "$WORK/$unproven.stage1.log" || fail "stage1 did not decline $function: $(cat "$WORK/$unproven.stage1.log")"
+for line in $(grep -n 'chosen: .* else held$' "$FIXTURES/$unproven.elisa" | cut -d: -f1); do
+    grep -q "$unproven.elisa:$line:.*\"chosen\" expects" "$WORK/$unproven.stage1.log" || fail "stage1 did not refuse line $line: $(cat "$WORK/$unproven.stage1.log")"
 done
 
 source "$ROOT/test/parity/shared/build_parse_report.sh"

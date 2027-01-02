@@ -16,13 +16,14 @@ if match is None:
     raise SystemExit("backend static-if row selector is missing")
 selector = match.group(0)
 ordered = (
-    "condition_ok: mutable bool = row < file.static_if_conds.count and row < file.static_if_modules.count",
-    "condition_value: mutable i64 = 0",
+    "has_condition: bool = row < file.static_if_conds.count and row < file.static_if_modules.count",
+    "condition: mutable FoldedCondition = FoldedCondition{known: false, holds: false}",
+    "if has_condition:",
     "previous_owner: sview = structs.visibility.current_owner",
     "structs.visibility.current_owner <- file.static_if_modules[row]",
-    "condition_value <- fold_const_expr(file.static_if_conds[row], structs, condition_ok)",
+    "condition <- folded_condition(file.static_if_conds[row], structs)",
     "structs.visibility.current_owner <- previous_owner",
-    "continue if not StaticIfPolicy::condition_selects_branch(condition_ok, condition_value)",
+    "continue if not StaticIfPolicy::condition_selects_branch(condition.known, 1 if condition.holds else 0)",
 )
 positions = [selector.find(fragment) for fragment in ordered]
 if any(position < 0 for position in positions) or positions != sorted(positions):

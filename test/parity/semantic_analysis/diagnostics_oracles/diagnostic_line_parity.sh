@@ -111,7 +111,8 @@ def stage1_rows(path):
             rows[(int(match.group(1)), match.group(2))] += 1
     return rows
 
-# (fixture, line, how Stage0's message begins): how Stage1's message on that line begins.
+# (fixture, line, how Stage0's message begins): how Stage1's message begins on that line, or the
+# line it is on instead and how it begins there.
 WANTED_ELSEWHERE = {
     # The region ends with the block around the loop. Stage1 names that block, as it does for
     # every return of a value that a loop or a test took out of it.
@@ -120,6 +121,19 @@ WANTED_ELSEWHERE = {
     # An enum can have operators of its own. Stage1 says which one is missing and how to add it.
     ("aggregate_operand.pos.elisa", 18, "operator requires numeric operands"):
         "Shape has no *; give it one with",
+    # Stage1 says how texts are compared, and names the operator that is written.
+    ("container_equality.pos.elisa", 7, "aggregate values do not support =="):
+        "aggregate values do not support ==; compare their contents explicitly, as `left",
+    ("container_equality.pos.elisa", 10, "aggregate values do not support =="):
+        "aggregate values do not support !=; compare their contents explicitly, as `left",
+    ("container_equality.pos.elisa", 20, "aggregate values do not support =="):
+        "aggregate values do not support ==; compare their contents explicitly, as `left",
+    # Stage1 names the field that is called.
+    ("argument_count_of_function_values.pos.elisa", 20, 'function "func" expects 1 arguments, got 0'):
+        'function "act" expects 1 arguments, got 0',
+    # Stage1 points at the arm that gives the optional, Stage0 at the declaration.
+    ("optional_beside_value.pos.elisa", 30, 'variable "own" expects usize, got usize?'):
+        (32, 'variable "own" expects usize, got usize?'),
 }
 
 def as_key(defect):
@@ -130,8 +144,9 @@ def wanted_elsewhere(defect, stage1):
     """The entry of WANTED_ELSEWHERE that DEFECT meets, or None."""
     fixture, line, _, message = defect
     for entry, own in WANTED_ELSEWHERE.items():
+        own_line, own_message = own if isinstance(own, tuple) else (line, own)
         if entry[:2] == (fixture, line) and message.startswith(entry[2]) \
-                and any(at == line and text.startswith(own) for (at, text) in stage1):
+                and any(at == own_line and text.startswith(own_message) for (at, text) in stage1):
             return entry
     return None
 
