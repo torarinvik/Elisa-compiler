@@ -1,0 +1,281 @@
+"""
+A value of an enum is one of the enum's parent too, so a list of the one can be read as a list of the
+other. It cannot be changed as one:
+
+    enum Child is Base
+    paint(rows: mutable darray[Base]&)      puts a Base.Red into what it is lent
+    paint(&children)                        refused: a darray[Child] would hold a Base.Red
+
+So a place that is lent to be changed has exactly the type that is asked for, whatever holds the enum,
+and the enum itself as well. A list given by value shares its elements with the place that keeps it,
+and is given as a copy or with `move`. To read it, and to give a value that has no other owner, either
+type will do. other_types.elisa compares the types.
+"""
+extend Semantic:
+    private:
+        # What becomes of a value that is given, where it stays with its first owner as well: the
+        # place keeps it, a function reads it, or it is returned, which ends the function's locals.
+        const enum GivenShare of u8:
+            Kept
+            Read
+            Returned
+
+        # Whether each value of the type NARROW is one of WIDE and not the other way round: a
+        # `darray[Child]` for a `darray[Base]`. References and optionals around them are left out.
+        def is_widened(wide: u32, narrow: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                expected: u32 = bare_assignment_type(wide, table)
+                actual: u32 = bare_assignment_type(narrow, table)
+                kind: AssignmentTypeKind = assignment_type_kind(expected, table)
+                return false if expected == actual or kind != assignment_type_kind(actual, table) or is_converted_kind(kind)
+                are_other_types(actual, expected, table) and not are_other_types(expected, actual, table)
+
+        # Whether what DESTINATION refers to can be changed through it.
+        def is_lent_to_change(destination: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                lent: AssignmentType = assignment_type_at(present_assignment_type(without_errors(destination, table), table), table)
+                lent.writable and lent.kind in {AssignmentTypeKind.Reference, AssignmentTypeKind.View}
+
+        # Whether a copy of a value of TYPE_ID shares elements with it. The type arguments of a
+        # struct do not tell, but its fields do.
+        def shares_elements(type_id: u32, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                described: AssignmentType = assignment_type_at(type_id, table)
+                match described.kind:
+                    AssignmentTypeKind.Collection:
+                        true
+                    AssignmentTypeKind.Optional | AssignmentTypeKind.Tuple | AssignmentTypeKind.FixedArray:
+                        any position in 0..<described.parts_count where shares_elements(assignment_type_part(type_id, position, table), table)
+                    AssignmentTypeKind.Structure:
+                        seen: mutable darray[u32] = []
+                        for field in declared_field_types(described.name, table) |seen|:
+                            return true if copy_shares_elements(field, seen, table)
+                        false
+                    _:
+                        false
+
+        # Whether VALUE is a place whose owner goes on holding it when it is given with SHARING.
+        def stays_with_owner(value: Ast::Expr, sharing: GivenShare, locals: darray[ViewArgumentLocal]&) -> bool:
+            can Abort.Panic:
+                return false if sharing == GivenShare.Read
+                match value:
+                    Ast::Expr.Paren(inner, _):
+                        stays_with_owner(inner, sharing, locals)
+                    Ast::Expr.Ident(name, _):
+                        row: i64 = view_argument_local_index(locals, name)
+                        is_own_local: bool = row >= 0 and not locals[row.usize()].is_parameter and locals[row.usize()].assignment_type != 0
+                        sharing == GivenShare.Kept or not is_own_local
+                    Ast::Expr.Field(_, _, _) | Ast::Expr.Index(_, _, _) | Ast::Expr.IndexN(_, _, _):
+                        true
+                    _:
+                        false
+
+        # Whether VALUE, of the type SOURCE, would be changed as one of the wider type DESTINATION:
+        # it is lent for that, or shares its elements with the place that keeps it.
+        def is_changed_as_wider(value: Ast::Expr, destination: u32, source: u32, sharing: GivenShare, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if destination == 0 or source == 0 or not is_widened(destination, source, table)
+                return true if is_lent_to_change(destination, table)
+                not is_reference_assignment(destination, table) and stays_with_owner(value, sharing, locals) and shares_elements(bare_assignment_type(source, table), table)
+
+        # The type of the field FIELD_NAME of OWNER as a place for a value. A reference in a field that is
+        # declared `mutable` changes what it refers to.
+        def kept_field_type(owner: AssignmentType, field_name: sview, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                declared: u32 = constructed_field_type(owner, field_name, table)
+                row: i64 = struct_field_row_for_type_in_module(table, owner.name, field_name, owner.module)
+                changes: bool = row >= 0 and table.struct_field_mutable[row.usize()] and is_reference_assignment(declared, table)
+                writable_assignment_type(declared, table) if changes else declared
+
+        # How the value of parameter NUMBER of the function DECLARED is shared with the caller's.
+        def parameter_sharing(declared: FunctionParameters, number: usize) -> GivenShare:
+            can Abort.Panic:
+                is_changed: bool = number < declared.parameters.count and is_written_mutable(declared.parameters[number].type_expression)
+                GivenShare.Kept if is_changed else GivenShare.Read
+
+        # What the type parameter PARAMETER stands for in WRITTEN, the type of a place that a value of
+        # the type GIVEN goes to, and 0 where that does not tell: `T` of `mutable darray[T]&`.
+        def settled_type(written: Ast::Expr, parameter: sview, given: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                held: u32 = assignment_type_part(given, 0, table) if assignment_type_kind(given, table) == AssignmentTypeKind.Reference else given
+                match written:
+                    Ast::Expr.Ident(name, _):
+                        held if name == parameter else 0
+                    Ast::Expr.Paren(inner, _):
+                        settled_type(inner, parameter, held, table)
+                    Ast::Expr.Unary(TokenKind.Question, inner, _):
+                        settled_type(inner, parameter, present_assignment_type(held, table), table)
+                    Ast::Expr.Unary(_, inner, _):
+                        settled_type(inner, parameter, held, table)
+                    Ast::Expr.Index(head, argument, _):
+                        # `T[4]` names its element first.
+                        element: Ast::Expr = head if ident_name_of(head) == parameter else argument
+                        return 0 if assignment_type_at(held, table).parts_count == 0
+                        settled_type(element, parameter, assignment_type_part(held, 0, table), table)
+                    Ast::Expr.IndexN(_, arguments, _):
+                        settled_part(arguments, parameter, held, table)
+                    _:
+                        0
+
+        # As settled_type, for the type arguments WRITTEN of a type and the parts of GIVEN.
+        def settled_part(written: darray[Ast::Expr]&, parameter: sview, given: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                count: usize = min(written.count, assignment_type_at(given, table).parts_count)
+                for position in 0..<count |settled: u32 = 0| -> settled:
+                    break if settled != 0
+                    settled <- settled_type(written[position], parameter, assignment_type_part(given, position, table), table)
+
+        # Whether the function at ROW takes a value first that is wider than one of RECEIVER_TYPE.
+        def takes_widened(row: u32, receiver_type: u32, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                declared: FunctionParameters = table.assignment_types.function_parameters[row.usize()]
+                no_type_arguments: darray[Ast::Expr] = []
+                first: u32 = written_parameter_type(declared, 0, no_type_arguments, table) if declared.parameters.count > 0 else 0
+                first != 0 and is_widened(first, receiver_type, table)
+
+        # Refuses VALUE, which the variant that PLACE names keeps as its payload ARGUMENT, where it
+        # would be changed as a wider type. Of a payload that is a container nothing else is judged here.
+        def check_kept_payload(value: Ast::Expr, enumeration: AssignmentType, argument: ArgumentPlace, place: TypedPlace, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                written: Ast::Expr = written_payload(enumeration, place.name, argument, table).annotation
+                kept: u32 = assignment_type_of(written, enumeration.module, ASSIGNMENT_ALIAS_DEPTH, table)
+                clash: TypeClash = find_widened_clash(value, kept, GivenShare.Kept, locals, globals, table) can Global{Read,Write}
+                table <- refuse_type_clash(TypeClash{..clash, inside: false}, TypedPlace{..place, destination: kept}, table)
+
+        # A reference to WANTED through which it is changed.
+        def lent_type(wanted: u32, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                wrapping_assignment_type(AssignmentTypeKind.Reference, "", "", wanted, "&", true, table)
+
+        # As find_type_clash, where a check of its own judges everything but what is changed as a wider
+        # type: in a payload, a dict or a set.
+        def find_widened_clash(value: Ast::Expr, destination: u32, sharing: GivenShare, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                clash: TypeClash = find_type_clash(value, destination, given_value_pos(value), sharing, locals, globals, table) can Global{Read,Write}
+                TypeClash{..clash, inside: true} if clash.source != 0 and is_widened(clash.destination, clash.source, table) else TypeClash{}
+
+        # The first of ENTRIES, each a key and a value of the dict DESTINATION, that clashes with it.
+        def find_entry_clash(entries: darray[Ast::DictEntry] @source, destination: u32, sharing: GivenShare, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                dictionary: u32 = bare_assignment_type(destination, table)
+                return TypeClash{} if assignment_type_at(dictionary, table).parts_count != 2
+                for entry in entries |table, found: TypeClash = TypeClash{}| -> found:
+                    break if found.source != 0
+                    found <- find_widened_clash(entry.key, assignment_type_part(dictionary, 0, table), sharing, locals, globals, table) can Global{Read,Write}
+                    continue if found.source != 0
+                    found <- find_widened_clash(entry.value, assignment_type_part(dictionary, 1, table), sharing, locals, globals, table) can Global{Read,Write}
+
+        # Checks what a method of the dict or the set COLLECTION is GIVEN: `put(key, value)` and
+        # `add(element)` name the parts of its type in order.
+        def check_stored_parts(collection: u32, given: GivenArguments&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                count: usize = min(given.values.count, assignment_type_at(collection, table).parts_count)
+                for position in 0..<count |table|:
+                    part: u32 = assignment_type_part(collection, position, table)
+                    clash: TypeClash = find_widened_clash(given.values[position], part, GivenShare.Kept, locals, globals, table) can Global{Read,Write}
+                    table <- refuse_type_clash(clash, TypedPlace{destination: part, form: ValueDestination.Assignment}, table)
+
+        # What becomes of BLOCK_VALUE, which STATEMENTS of the same block lead to. A local of the block
+        # that was made from a value of its own ends with the block.
+        def block_value_sharing(block_value: Ast::Expr, statements: darray[Ast::Stmt], sharing: GivenShare, locals: darray[ViewArgumentLocal]&) -> GivenShare:
+            can Abort.Panic:
+                name: sview = ident_name_of(block_value)
+                return sharing if name == "" or sharing != GivenShare.Kept
+                for statement in statements |ended: GivenShare = sharing| -> ended:
+                    if statement is Ast::Stmt.VarDecl(declared, _, value, _):
+                        ended <- (GivenShare.Kept if stays_with_owner(value, GivenShare.Kept, locals) else GivenShare.Returned) if declared == name
+
+        # The first of FIELDS, given to the generic struct OWNER, that clashes with it where the field
+        # names a type parameter inside its type: `Shelf[Base]{rows: children}` with `rows: darray[T]`.
+        def find_generic_field_clash(owner: AssignmentType, fields: darray[Ast::FieldInit] @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                declaration: u32 = assignment_type_declaration(owner.name, Ast::Expr.Absent, owner.module, table)
+                return TypeClash{} if owner.parts_count == 0 or declaration == SYMBOL_INDEX_ROW_NONE
+                symbol: Symbol = table.symbols[declaration.usize()]
+                parameters: darray[sview] = type_parameters_at(table, symbol.line, symbol.offset)
+                for field in fields |table|:
+                    row: i64 = struct_field_row_for_type_in_module(table, owner.name, field.name, owner.module)
+                    continue if row < 0
+                    written: Ast::Expr = table.private_field_types[row.usize()]
+                    continue if not names_type_parameter(written, parameters)
+                    source: u32 = given_number_type(field.value, locals, globals, table) can Global{Read,Write}
+                    refers: bool = is_borrowed_row(table.struct_field_type_id[row.usize()], table)
+                    for position in 0..<min(parameters.count, owner.parts_count) |table|:
+                        wanted: u32 = table.assignment_types.parts[owner.parts_start + position]
+                        held: u32 = settled_type(written, parameters[position], source, table)
+                        continue if held == 0 or wanted == 0 or not is_widened(wanted, held, table)
+                        is_kept: bool = stays_with_owner(field.value, GivenShare.Kept, locals) and shares_elements(bare_assignment_type(source, table), table)
+                        is_changed: bool = table.struct_field_mutable[row.usize()] if refers else is_kept
+                        place: u32 = lent_type(wanted, table) if refers else wanted
+                        return TypeClash{source: held, destination: place, pos: given_value_pos(field.value), inside: true, inner_form: ValueDestination.StructField, element_name: field.name} if is_changed
+                TypeClash{}
+
+        # Checks the call of a method on GIVEN, whose first value is the receiver, where only generic
+        # functions GENERICS can take it. Which of several does is not known here.
+        def check_generic_receiver(generics: darray[u32]&, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                taking: darray[u32] = [row for row in generics if takes_argument_count(row, given.values.count, table) and not (generic_never_takes(row, given, type_arguments, locals, globals, table) can Global{Read,Write})]
+                return if taking.count != 1
+                name: sview @source = table.assignment_types.function_parameters[taking[0].usize()].function_name
+                found: (clash: TypeClash, number: usize) = find_lent_clash(taking[0], given, type_arguments, locals, globals, table) can Global{Read,Write}
+                table <- refuse_type_clash(found.clash, TypedPlace{destination: found.clash.destination, form: ValueDestination.Argument, name: name, number: found.number + 1}, table)
+
+        # The argument of GIVEN that the generic function at ROW would put into a place that is lent to
+        # it, and that the place does not take: `put(&children, Base.Red)` with
+        # `put[T](rows: mutable darray[T]&, value: T)`. What is lent settles the type, and has the one
+        # that TYPE_ARGUMENTS name.
+        def find_lent_clash(row: u32, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (clash: TypeClash, number: usize):
+            can Memory.Allocate, Abort.Panic:
+                none: (clash: TypeClash, number: usize) = (TypeClash{}, 0)
+                declared: FunctionParameters = table.assignment_types.function_parameters[row.usize()]
+                type_parameters: darray[sview] = type_parameters_at(table, declared.line, declared.offset)
+                return none if type_parameters.count == 0
+                no_type_arguments: darray[Ast::Expr] = []
+                numbers: darray[usize] = [(position if label == "" else labelled_parameter(declared.parameters, label)) for position, label in given.labels.enumerate()]
+                return none if any number in numbers where number >= declared.parameters.count
+                lent: darray[bool] = [is_lent_to_change(lent_parameter_type(written_parameter_type(declared, number, no_type_arguments, table), declared, number, table), table) for number in numbers]
+                kept: darray[bool] = [parameter_sharing(declared, number) == GivenShare.Kept for number in numbers]
+                return none if not (any is_changed in lent where is_changed) and not (any is_changed in kept where is_changed)
+                sources: darray[u32] = [(given_number_type(value, locals, globals, table) can Global{Read,Write}) for value in given.values]
+                for type_position, parameter in type_parameters.enumerate() |table|:
+                    settling: darray[u32] = [settled_type(declared.parameters[number].type_expression, parameter, sources[position], table) for position, number in numbers.enumerate()]
+                    named: u32 = assignment_type_of(type_arguments[type_position], table.assignment_types.module, ASSIGNMENT_ALIAS_DEPTH, table) if type_position < type_arguments.count else 0
+                    for first in 0..<settling.count |table|:
+                        # A list given by value shares its elements with a parameter that is changed.
+                        shares: bool = kept[first] and shares_elements(bare_assignment_type(sources[first], table), table)
+                        continue if settling[first] == 0 or not (lent[first] or shares)
+                        stays: bool = lent[first] or stays_with_owner(given.values[first], GivenShare.Kept, locals)
+                        if named != 0 and stays and is_widened(named, settling[first], table):
+                            place: u32 = lent_type(named, table) if lent[first] else named
+                            return (TypeClash{source: settling[first], destination: place, pos: given_value_pos(given.values[first])}, numbers[first])
+                        # A value of its own becomes one of the type that is named.
+                        continue if named != 0 and not lent[first]
+                        for position, number in numbers.enumerate() |table|:
+                            continue if position == first or settling[position] == 0
+                            value: Ast::Expr = given.values[position]
+                            is_whole: bool = is_open_parameter(declared.parameters[number].type_expression, type_parameters)
+                            is_put_in: bool = is_widened(settling[position], settling[first], table) and not is_tested_to_fit(value, settling[first], table)
+                            is_shared: bool = is_whole and is_changed_as_wider(value, settling[first], settling[position], GivenShare.Kept, locals, table)
+                            return (TypeClash{source: settling[position], destination: settling[first], pos: given_value_pos(value)}, number) if is_put_in or is_shared
+                none
+
+        # What a refusal of SOURCE, given for DESTINATION at the place NAME, adds to the two types.
+        def refused_type_detail(source: u32, destination: u32, name: sview, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                untested: sview @source = untested_cases(source, destination, table)
+                untested if untested != "" else widened_detail(source, destination, name, table)
+
+        # The same where SOURCE fits DESTINATION only to be read.
+        def widened_detail(source: u32, destination: u32, name: sview, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                return "" if source == 0 or destination == 0 or not is_widened(destination, source, table)
+                expected: sview = assignment_type_at(bare_assignment_type(destination, table), table).spelling
+                actual: sview = assignment_type_at(bare_assignment_type(source, table), table).spelling
+                text: mutable darray[u8] = []
+                if is_lent_to_change(destination, table):
+                    text.extend(f"what is lent to be changed has exactly this type, for what {actual} never takes could be put in; lend a {expected} made from it, or declare it as one")
+                else:
+                    text.extend(f"{expected} may be given what {actual} never takes; give a copy, .clone()")
+                    # A handler keeps what it was given in a name that its operations share.
+                    text.extend(", or the value itself with \"move\"") if not sview_starts_with(name, "__handler__")
+                intern_joined_text(text, table)

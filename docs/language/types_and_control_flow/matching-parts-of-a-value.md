@@ -83,6 +83,21 @@ def matched(value: Base) -> i64:
 for a local or a field until that is given another value, and after an `if` only where both ways have
 it. Without a test the value is refused, and the refusal names the cases that do not fit.
 
+What holds such an enum can be read as one that holds the parent, but not changed as one:
+
+```elisa
+def total(rows: darray[Base]&) -> i64: ...
+def paint(rows: mutable darray[Base]&) -> void: ...
+
+total(&children)                        # a darray[Child] is read as a darray[Base]
+paint(&children)                        # refused: `children` could be left with a Base.Red
+shelf = Shelf{rows: children}           # refused: both would hold the same elements
+shelf = Shelf{rows: children.clone()}   # a copy, or `move children`, belongs to the shelf alone
+```
+
+The same is true of a dict, a set, a fixed array, an optional, a tuple, a struct with a type parameter
+and the enum itself: what is lent as `mutable T&` has exactly the type `T`.
+
 ## Complete matches
 
 A `match` over an enum names every case or ends with `_:`. That holds for any value of the enum: a
